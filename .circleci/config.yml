@@ -4,8 +4,8 @@ jobs:
     environment:
       MIX_ENV: test
     docker:
-      - image: circleci/elixir:1.13.1
-      - image: circleci/redis:alpine
+      - image: cimg/elixir:1.18.2
+      - image: redis:7-alpine
     steps:
       - checkout
       - run: mix local.hex --force
