@@ -22,11 +22,16 @@ if [[ ! $server_major =~ ^[1-9][0-9]*$ || ! $elixir_version =~ ^1\.[0-9]+\.[0-9]
   printf 'Expected a server major and explicit Elixir/OTP versions.\n' >&2
   exit 2
 fi
+# Log the failing phase without exposing the command or its inputs.
+stage=checkout-directory
+trap 'status=$?; if (( status != 0 )); then printf "CI runner failed: %s (exit %d)\n" "$stage" "$status" >&2; fi' EXIT
+
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 cd -- "$repo"
 export MIX_ENV=test
 
 # Check the installed VM, not just the image tag or build-time OTP version.
+stage=vm-version
 elixir -e '
   [expected_elixir, expected_otp] = System.argv()
   otp_release = System.otp_release()
@@ -38,7 +43,10 @@ elixir -e '
   end
 ' -- "$elixir_version" "$otp_version"
 
+stage=dependency-lock
 lock_before=$(sha256sum mix.lock)
+
+stage=hex-install
 case ${otp_version%%.*} in
   22|23)
     # The newer 1.13.0 archives contain BEAM opcodes not supported by OTP 22/23.
@@ -50,16 +58,22 @@ case ${otp_version%%.*} in
     mix local.hex --force
     ;;
 esac
+stage=hex-load
 mix hex.info
+stage=rebar-install
 mix local.rebar --force
 # Mix 1.13 does not implement --check-locked.
+stage=dependency-fetch
 mix deps.get --only test
-if [[ $(sha256sum mix.lock) != "$lock_before" ]]; then
-  printf 'Dependency lock changed; refusing to test an unfrozen graph.\n' >&2
+stage=dependency-lock
+lock_after=$(sha256sum mix.lock)
+if [[ $lock_after != "$lock_before" ]]; then
   exit 1
 fi
 
 # Verify the disposable service before the standard suite can run cleanup tests.
+stage=backend-contract
 REDISCL_TEST_BACKEND="$backend" REDISCL_TEST_BACKEND_MAJOR="$server_major" \
   mix test --no-start --force --only backend_contract test/rediscl_test.exs
-exec mix test --exclude backend_contract
+stage=full-exunit
+mix test --exclude backend_contract
