@@ -52,12 +52,54 @@ jobs:
                   apt-get install -y --no-install-recommends ca-certificates git openssh-client
       - checkout
       - run:
-          name: Verify runtime and backend, then run the full test suite
-          no_output_timeout: 10m
+          name: VM version verification
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 1m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> vm-version
+      - run:
+          name: Hex installation
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 3m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> hex-install
+      - run:
+          name: Hex load verification
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 1m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> hex-load
+      - run:
+          name: Rebar installation
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 3m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> rebar-install
+      - run:
+          name: Dependency fetch and lock verification
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 5m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> dependencies
+      - run:
+          name: Backend contract preflight
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 2m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> backend-contract
+      - run:
+          name: Full ExUnit suite
+          when: on_success
           command: >-
             exec timeout --kill-after=15s 15m bash .circleci/test-backend.sh
             << parameters.engine >> << parameters.server-major >>
-            << parameters.elixir-version >> << parameters.otp-version >>
+            << parameters.elixir-version >> << parameters.otp-version >> full-exunit
 
 workflows:
   build:
