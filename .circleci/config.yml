@@ -16,6 +16,36 @@ jobs:
       - run: bash <(curl -s https://codecov.io/bash)
 
 
+  prepare-otp22-dependencies:
+    working_directory: ~/project
+    environment:
+      REDISCL_CI_DISPOSABLE: "1"
+    docker:
+      - image: hexpm/elixir:1.13.0-erlang-23.3.4.9-ubuntu-focal-20250404
+    steps:
+      - run:
+          name: Prepare checkout on the legacy Hex image
+          command: |
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates git openssh-client
+      - checkout
+      - run:
+          name: Fetch locked test sources on OTP 23 for OTP 22
+          command: |
+            test ! -e deps && test ! -e _build
+            sha256sum mix.lock > otp22-mix.lock.sha256
+            for phase in vm-version hex-install hex-load dependencies; do
+              timeout --kill-after=15s 5m bash .circleci/test-backend.sh valkey 8 1.13.0 23.3.4.9 "$phase"
+            done
+            sha256sum --check --status otp22-mix.lock.sha256
+            test -d deps && test ! -e _build
+            test -z "$(find deps \( -type l -o -name ebin -o -name _build -o -name '*.beam' -o -name '*.ez' \) -print)"
+      - persist_to_workspace:
+          root: .
+          paths:
+            - deps
+            - otp22-mix.lock.sha256
+
   integration-backend:
     parameters:
       runtime-image:
@@ -32,6 +62,9 @@ jobs:
       server-major:
         type: integer
       bootstrap-checkout:
+        type: boolean
+        default: false
+      prepared-dependencies:
         type: boolean
         default: false
     working_directory: ~/project
@@ -51,6 +84,14 @@ jobs:
                   apt-get update
                   apt-get install -y --no-install-recommends ca-certificates git openssh-client
       - checkout
+      - when:
+          condition: << parameters.prepared-dependencies >>
+          steps:
+            - run:
+                name: Require a clean dependency destination
+                command: test ! -e deps && test ! -e _build && test ! -e otp22-mix.lock.sha256
+            - attach_workspace:
+                at: .
       - run:
           name: VM version verification
           when: on_success
@@ -107,6 +148,7 @@ workflows:
       - build
   backend-integration:
     jobs:
+      - prepare-otp22-dependencies
       - integration-backend:
           name: integration-valkey-otp-22-valkey-8
           runtime-image: hexpm/elixir:1.13.0-erlang-22.3.4.26-ubuntu-focal-20250404
@@ -116,6 +158,8 @@ workflows:
           server-major: 8
           service-image: valkey/valkey:8.1.6
           bootstrap-checkout: true
+          prepared-dependencies: true
+          requires: [prepare-otp22-dependencies]
       - integration-backend:
           name: integration-redis-otp-22-redis-7
           runtime-image: hexpm/elixir:1.13.0-erlang-22.3.4.26-ubuntu-focal-20250404
@@ -125,6 +169,8 @@ workflows:
           server-major: 7
           service-image: redis:7.4.9
           bootstrap-checkout: true
+          prepared-dependencies: true
+          requires: [prepare-otp22-dependencies]
       - integration-backend:
           name: integration-valkey-otp-23-valkey-8
           runtime-image: hexpm/elixir:1.13.0-erlang-23.3.4.9-ubuntu-focal-20250404

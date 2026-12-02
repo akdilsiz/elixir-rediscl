@@ -74,6 +74,32 @@ run_phase() {
       mix local.rebar --force
       ;;
     dependencies)
+      if [[ ${otp_version%%.*} == 22 ]]; then
+        stage=dependency-lock
+        sha256sum --check --status otp22-mix.lock.sha256
+        stage=dependency-checkout
+        # Never run deps.get on OTP 22: Hex 2.5.4 requires OTP 23 to unpack.
+        HEX_OFFLINE=1 elixir -e '
+          Mix.start()
+          Mix.Local.append_archives()
+          Hex.start()
+
+          Mix.Project.in_project(:rediscl, ".", fn _ ->
+            lock = Mix.Dep.Lock.read()
+            deps = Mix.Dep.cached()
+
+            unless deps != [] and Enum.all?(deps, fn dep ->
+              entry = Map.get(lock, dep.app)
+              dep.scm == Hex.SCM and entry != nil and
+                Hex.SCM.lock_status(Keyword.put(dep.opts, :lock, entry)) == :ok
+            end) do
+              raise "Prepared dependencies do not match the locked test graph"
+            end
+          end)
+        '
+        return
+      fi
+
       stage=dependency-lock
       lock_before=$(sha256sum mix.lock)
       # Mix 1.13 does not implement --check-locked.
