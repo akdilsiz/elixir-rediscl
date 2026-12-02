@@ -6,17 +6,10 @@ defmodule Mix.Tasks.Clearrediscldb do
 
   alias Rediscl
 
-  require Logger
   @shortdoc "Clear keys"
 
   def run(_) do
-    Logger.configure(level: :info)
-
-    Logger.configure_backend(:console,
-      format: "$time $metadata[$level] $levelpad$message\n"
-    )
-
-    Logger.info("== Started Cleardb")
+    Mix.shell().info("== Started Cleardb")
 
     Mix.Task.run("app.start")
 
@@ -24,12 +17,12 @@ defmodule Mix.Tasks.Clearrediscldb do
 
     {:ok, keys} = Rediscl.Query.command("KEYS", "*")
 
-    if Enum.count(keys) > 0 do
+    if !Enum.empty?(keys) do
       {:ok, _keys} = Rediscl.Query.del(keys)
     end
 
     # pid && Rediscl.Superv.stop(pid)
 
-    Logger.info("== Completed Cleardb")
+    Mix.shell().info("== Completed Cleardb")
   end
 end

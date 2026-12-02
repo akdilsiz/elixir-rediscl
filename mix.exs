@@ -9,16 +9,21 @@ defmodule Rediscl.MixProject do
       build_embedded: Mix.env() == :prod,
       start_permanent: Mix.env() == :prod,
       test_coverage: [tool: ExCoveralls],
+      package: package(),
+      deps: deps(),
+      source_url: "https://github.com/akdilsiz/elixir-rediscl"
+    ]
+  end
+
+  def cli do
+    [
       preferred_cli_env: [
         coveralls: :test,
         "coveralls.circle": :test,
         "coveralls.detail": :test,
         "coveralls.post": :test,
         "coveralls.html": :test
-      ],
-      package: package(),
-      deps: deps(),
-      source_url: "https://github.com/akdilsiz/elixir-rediscl"
+      ]
     ]
   end
 
@@ -43,12 +48,12 @@ defmodule Rediscl.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:eredis, "~> 1.5"},
+      {:eredis, "~> 1.7"},
       {:poolboy, "~> 1.5"},
-      {:excoveralls, "~> 0.14.5", only: :test},
-      {:credo, "~> 1.6", only: [:dev, :test], runtime: false},
-      {:ex_doc, "~> 0.28.4", only: :dev},
-      {:jason, "~> 1.3"}
+      {:excoveralls, "~> 0.18.5", only: :test},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.40.5", only: :dev},
+      {:jason, "~> 1.4"}
     ]
   end
 end

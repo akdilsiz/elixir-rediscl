@@ -202,7 +202,7 @@ defmodule Rediscl.Query.Pipe do
     pset_ex(Enum.at(expr, 0), Enum.at(expr, 1), Enum.at(expr, 2))
   end
 
-  def build(type, expr) when type == :get and is_binary(expr) do
+  def build(type, expr) when type == :get do
     get(expr)
   end
 
@@ -284,9 +284,7 @@ defmodule Rediscl.Query.Pipe do
     mget(expr)
   end
 
-  def build(type, expr)
-      when (type == :del and
-              is_list(expr)) or is_binary(expr) do
+  def build(type, expr) when type == :del do
     unless Enum.any?(expr, &typeof!(&1)),
       do: raise(ArgumentError, "del given parameters not valid")
 
