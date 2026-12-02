@@ -12,19 +12,22 @@ defmodule Rediscl.MixProject do
       package: package(),
       deps: deps(),
       source_url: "https://github.com/akdilsiz/elixir-rediscl"
-    ]
+    ] ++ legacy_cli_options()
   end
 
-  def cli do
-    [
-      preferred_cli_env: [
-        coveralls: :test,
-        "coveralls.circle": :test,
-        "coveralls.detail": :test,
-        "coveralls.post": :test,
-        "coveralls.html": :test
-      ]
-    ]
+  @coverage_envs [
+    coveralls: :test,
+    "coveralls.circle": :test,
+    "coveralls.detail": :test,
+    "coveralls.post": :test,
+    "coveralls.html": :test
+  ]
+
+  if Version.match?(System.version(), ">= 1.15.0") do
+    def cli, do: [preferred_envs: @coverage_envs]
+    defp legacy_cli_options, do: []
+  else
+    defp legacy_cli_options, do: [preferred_cli_env: @coverage_envs]
   end
 
   # Run "mix help compile.app" to learn about applications.

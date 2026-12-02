@@ -1,6 +1,8 @@
 version: 2.1
 jobs:
   build:
+    environment:
+      MIX_ENV: test
     docker:
       - image: circleci/elixir:1.13.1
       - image: circleci/redis:alpine
@@ -8,7 +10,7 @@ jobs:
       - checkout
       - run: mix local.hex --force
       - run: mix local.rebar --force
-      - run: mix deps.get
+      - run: mix deps.get --only test
       - run: MIX_ENV=test mix deps.compile
       - run: mix coveralls.circle
       - run: bash <(curl -s https://codecov.io/bash)
@@ -65,79 +67,165 @@ workflows:
     jobs:
       - integration-backend:
           name: integration-valkey-otp-22-valkey-8
-          <<: [&otp-22 {runtime-image: hexpm/elixir:1.13.0-erlang-22.3.4.26-ubuntu-focal-20250404,
-              elixir-version: "1.13.0", otp-version: "22.3.4.26", bootstrap-checkout: true}, &valkey-8 {engine: valkey, server-major: 8, service-image: valkey/valkey:8.1.6}]
+          runtime-image: hexpm/elixir:1.13.0-erlang-22.3.4.26-ubuntu-focal-20250404
+          elixir-version: "1.13.0"
+          otp-version: "22.3.4.26"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          bootstrap-checkout: true
       - integration-backend:
           name: integration-redis-otp-22-redis-7
-          <<: [*otp-22, &redis-7 {engine: redis, server-major: 7, service-image: redis:7.4.9}]
+          runtime-image: hexpm/elixir:1.13.0-erlang-22.3.4.26-ubuntu-focal-20250404
+          elixir-version: "1.13.0"
+          otp-version: "22.3.4.26"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          bootstrap-checkout: true
       - integration-backend:
           name: integration-valkey-otp-23-valkey-8
-          <<: [&otp-23 {runtime-image: hexpm/elixir:1.13.0-erlang-23.3.4.9-ubuntu-focal-20250404,
-              elixir-version: "1.13.0", otp-version: "23.3.4.9", bootstrap-checkout: true}, *valkey-8]
+          runtime-image: hexpm/elixir:1.13.0-erlang-23.3.4.9-ubuntu-focal-20250404
+          elixir-version: "1.13.0"
+          otp-version: "23.3.4.9"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          bootstrap-checkout: true
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-23-redis-7
-          <<: [*otp-23, *redis-7]
+          runtime-image: hexpm/elixir:1.13.0-erlang-23.3.4.9-ubuntu-focal-20250404
+          elixir-version: "1.13.0"
+          otp-version: "23.3.4.9"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          bootstrap-checkout: true
           requires: [integration-redis-otp-22-redis-7]
       - integration-backend:
           name: integration-valkey-otp-24-valkey-8
-          <<: [&otp-24 {runtime-image: cimg/elixir:1.15.8-erlang-24.3.4,
-              elixir-version: "1.15.8", otp-version: "24.3.4"}, *valkey-8]
+          runtime-image: cimg/elixir:1.15.8-erlang-24.3.4
+          elixir-version: "1.15.8"
+          otp-version: "24.3.4"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-24-redis-7
-          <<: [*otp-24, *redis-7]
+          runtime-image: cimg/elixir:1.15.8-erlang-24.3.4
+          elixir-version: "1.15.8"
+          otp-version: "24.3.4"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
           requires: [integration-redis-otp-22-redis-7]
       - integration-backend:
           name: integration-valkey-otp-25-valkey-8
-          <<: [&otp-25 {runtime-image: cimg/elixir:1.13.4-erlang-25.0.4,
-              elixir-version: "1.13.4", otp-version: "25.0.4"}, *valkey-8]
+          runtime-image: cimg/elixir:1.13.4-erlang-25.0.4
+          elixir-version: "1.13.4"
+          otp-version: "25.0.4"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-25-redis-7
-          <<: [*otp-25, *redis-7]
+          runtime-image: cimg/elixir:1.13.4-erlang-25.0.4
+          elixir-version: "1.13.4"
+          otp-version: "25.0.4"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
           requires: [integration-redis-otp-22-redis-7]
       - integration-backend:
           name: integration-valkey-otp-26-valkey-8
-          <<: [&otp-26 {runtime-image: cimg/elixir:1.15.8-erlang-26.2.1,
-              elixir-version: "1.15.8", otp-version: "26.2.1"}, *valkey-8]
+          runtime-image: cimg/elixir:1.15.8-erlang-26.2.1
+          elixir-version: "1.15.8"
+          otp-version: "26.2.1"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-26-redis-7
-          <<: [*otp-26, *redis-7]
+          runtime-image: cimg/elixir:1.15.8-erlang-26.2.1
+          elixir-version: "1.15.8"
+          otp-version: "26.2.1"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
           requires: [integration-redis-otp-22-redis-7]
       - integration-backend:
           name: integration-valkey-otp-27-valkey-8
-          <<: [&otp-27 {runtime-image: cimg/elixir:1.18.2-erlang-27.2.2,
-              elixir-version: "1.18.2", otp-version: "27.2.2"}, *valkey-8]
+          runtime-image: cimg/elixir:1.18.2-erlang-27.2.2
+          elixir-version: "1.18.2"
+          otp-version: "27.2.2"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-27-redis-7
-          <<: [*otp-27, *redis-7]
+          runtime-image: cimg/elixir:1.18.2-erlang-27.2.2
+          elixir-version: "1.18.2"
+          otp-version: "27.2.2"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
           requires: [integration-redis-otp-22-redis-7]
       - integration-backend:
           name: integration-valkey-otp-28-valkey-8
-          <<: [&otp-28 {runtime-image: cimg/elixir:1.20.5-erlang-28.5.0,
-              elixir-version: "1.20.5", otp-version: "28.5.0"}, *valkey-8]
+          runtime-image: cimg/elixir:1.20.5-erlang-28.5.0
+          elixir-version: "1.20.5"
+          otp-version: "28.5.0"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-28-redis-7
-          <<: [*otp-28, *redis-7]
+          runtime-image: cimg/elixir:1.20.5-erlang-28.5.0
+          elixir-version: "1.20.5"
+          otp-version: "28.5.0"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
           requires: [integration-redis-otp-22-redis-7]
       - integration-backend:
           name: integration-valkey-otp-29-valkey-8
-          <<: [&otp-29 {runtime-image: cimg/elixir:1.20.5-erlang-29.1.3,
-              elixir-version: "1.20.5", otp-version: "29.1.3"}, *valkey-8]
+          runtime-image: cimg/elixir:1.20.5-erlang-29.1.3
+          elixir-version: "1.20.5"
+          otp-version: "29.1.3"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-29-redis-7
-          <<: [*otp-29, *redis-7]
+          runtime-image: cimg/elixir:1.20.5-erlang-29.1.3
+          elixir-version: "1.20.5"
+          otp-version: "29.1.3"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
           requires: [integration-redis-otp-22-redis-7]
       - integration-backend:
           name: integration-valkey-otp-29-valkey-9
-          <<: [*otp-29, &valkey-9 {engine: valkey, server-major: 9, service-image: valkey/valkey:9.0.3}]
+          runtime-image: cimg/elixir:1.20.5-erlang-29.1.3
+          elixir-version: "1.20.5"
+          otp-version: "29.1.3"
+          engine: valkey
+          server-major: 9
+          service-image: valkey/valkey:9.0.3
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-29-redis-8
-          <<: [*otp-29, &redis-8 {engine: redis, server-major: 8, service-image: redis:8.8.0}]
+          runtime-image: cimg/elixir:1.20.5-erlang-29.1.3
+          elixir-version: "1.20.5"
+          otp-version: "29.1.3"
+          engine: redis
+          server-major: 8
+          service-image: redis:8.8.0
           requires: [integration-redis-otp-22-redis-7]
