@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 4 || ( $1 != valkey && $1 != redis ) ]]; then
+  printf 'Usage: bash .circleci/test-backend.sh valkey|redis server-major elixir-version otp-version\n' >&2
+  exit 2
+fi
+if [[ ${CIRCLECI:-} != true ]]; then
+  printf 'Refusing to run backend tests outside CircleCI.\n' >&2
+  exit 2
+fi
+if [[ ${REDISCL_CI_DISPOSABLE:-} != 1 ]]; then
+  printf 'Refusing to use loopback without REDISCL_CI_DISPOSABLE=1.\n' >&2
+  exit 2
+fi
+backend=$1
+server_major=$2
+elixir_version=$3
+otp_version=$4
+if [[ ! $server_major =~ ^[1-9][0-9]*$ || ! $elixir_version =~ ^1\.[0-9]+\.[0-9]+$ ||
+      ! $otp_version =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+  printf 'Expected a server major and explicit Elixir/OTP versions.\n' >&2
+  exit 2
+fi
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+cd -- "$repo"
+export MIX_ENV=test
+
+# Check the installed VM, not just the image tag or build-time OTP version.
+elixir -e '
+  [expected_elixir, expected_otp] = System.argv()
+  otp_release = System.otp_release()
+  otp_path = Path.join([to_string(:code.root_dir()), "releases", otp_release, "OTP_VERSION"])
+  otp_version = otp_path |> File.read!() |> String.trim()
+
+  unless System.version() == expected_elixir and otp_version == expected_otp do
+    raise "unexpected CI runtime: Elixir #{System.version()}, OTP #{otp_version}"
+  end
+' -- "$elixir_version" "$otp_version"
+
+lock_before=$(sha256sum mix.lock)
+mix local.hex --force
+mix local.rebar --force
+# Mix 1.13 does not implement --check-locked.
+mix deps.get --only test
+if [[ $(sha256sum mix.lock) != "$lock_before" ]]; then
+  printf 'Dependency lock changed; refusing to test an unfrozen graph.\n' >&2
+  exit 1
+fi
+
+# Verify the disposable service before the standard suite can run cleanup tests.
+REDISCL_TEST_BACKEND="$backend" REDISCL_TEST_BACKEND_MAJOR="$server_major" \
+  mix test --no-start --force --only backend_contract test/rediscl_test.exs
+exec mix test --exclude backend_contract
