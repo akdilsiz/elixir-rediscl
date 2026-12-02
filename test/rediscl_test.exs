@@ -66,8 +66,11 @@ defmodule RedisclTest do
     end
 
     defp require_loopback_test_target! do
-      with {:ok, host} when host in ["127.0.0.1", '127.0.0.1'] <-
+      loopback_hosts = ["127.0.0.1", String.to_charlist("127.0.0.1")]
+
+      with {:ok, host} <-
              Application.fetch_env(:rediscl, :host),
+           true <- host in loopback_hosts,
            {:ok, 6379} <- Application.fetch_env(:rediscl, :port),
            {:ok, database} when is_integer(database) and database > 0 <-
              Application.fetch_env(:rediscl, :database) do

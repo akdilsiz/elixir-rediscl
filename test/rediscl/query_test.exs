@@ -4,6 +4,7 @@ defmodule Rediscl.QueryTest do
 
   alias Rediscl.Query
   alias Rediscl.Query.Pipe
+  alias Rediscl.Query.Util
 
   setup do
     prefix = "rediscl:query-test:" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
@@ -17,7 +18,7 @@ defmodule Rediscl.QueryTest do
     case Process.get(registered) do
       nil ->
         owned = namespaced_key(value, Process.get({__MODULE__, :prefix}))
-        encoded = owned |> Rediscl.Query.Util.to_jstring() |> to_string()
+        encoded = owned |> Util.to_jstring() |> to_string()
         on_exit({__MODULE__, encoded}, fn -> delete_test_key!(encoded) end)
         Process.put(registered, owned)
         owned
