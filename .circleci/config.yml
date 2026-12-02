@@ -2,8 +2,8 @@ version: 2.1
 jobs:
   build:
     docker:
-      - image: circleci/elixir:1.13.1
-      - image: circleci/redis:alpine
+      - image: cimg/elixir:1.13.4-erlang-25.0.4
+      - image: redis:7.4.9
     steps:
       - checkout
       - run: mix local.hex --force
