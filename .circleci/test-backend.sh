@@ -39,7 +39,18 @@ elixir -e '
 ' -- "$elixir_version" "$otp_version"
 
 lock_before=$(sha256sum mix.lock)
-mix local.hex --force
+case ${otp_version%%.*} in
+  22|23)
+    # The newer 1.13.0 archives contain BEAM opcodes not supported by OTP 22/23.
+    hex_archive=https://builds.hex.pm/installs/1.13.0/hex-2.5.4.ez
+    hex_sha512=55ccc28f0e360fc097441a3c069147c81634fd2bea4d1984574c4eb53bc21895e6ce585a87c308e92cbfeb5b09761b63a92f6e41a8109f631658add6719fa4b8
+    mix archive.install "$hex_archive" --sha512 "$hex_sha512" --force
+    ;;
+  *)
+    mix local.hex --force
+    ;;
+esac
+mix hex.info
 mix local.rebar --force
 # Mix 1.13 does not implement --check-locked.
 mix deps.get --only test
