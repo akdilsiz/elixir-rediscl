@@ -11,8 +11,24 @@ defmodule Rediscl.MixProject do
       test_coverage: [tool: ExCoveralls],
       package: package(),
       deps: deps(),
+      aliases: disposable_test_aliases(),
       source_url: "https://github.com/akdilsiz/elixir-rediscl"
     ] ++ legacy_cli_options()
+  end
+
+  defp disposable_test_aliases do
+    if Mix.env() == :test and System.get_env("CIRCLECI") == "true" and
+         System.get_env("REDISCL_CI_DISPOSABLE") == "1" do
+      [test: [&use_disposable_test_endpoint/1, "test"]]
+    else
+      []
+    end
+  end
+
+  # The alias runs after Mix loads config and before it compiles Rediscl.Work.
+  defp use_disposable_test_endpoint(_args) do
+    Application.put_env(:rediscl, :host, String.to_charlist("127.0.0.1"), persistent: true)
+    Application.put_env(:rediscl, :port, 6379, persistent: true)
   end
 
   @coverage_envs [
