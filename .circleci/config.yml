@@ -42,9 +42,13 @@ jobs:
 
             stage=lock-before-fetch
             sha256sum mix.lock > otp22-sources/otp22-mix.lock.sha256
+            printf 'OTP 22 source preparation: starting runtime check (expected Elixir 1.13.0 / OTP 23.3.4.9)\n'
             for phase in vm-version hex-install hex-load dependencies; do
               stage=$phase
-              timeout --kill-after=15s 5m bash .circleci/test-backend.sh valkey 8 1.13.0 23.3.4.9 "$phase" >/dev/null 2>&1
+              timeout --kill-after=15s 5m bash .circleci/test-backend.sh valkey 8 1.13.0 23.3.4.9 "$phase" </dev/null >/dev/null 2>&1
+              if [[ $phase == vm-version ]]; then
+                printf 'OTP 22 source preparation: verified Elixir 1.13.0 / OTP 23.3.4.9\n'
+              fi
             done
             stage=lock-after-fetch
             sha256sum --check --status otp22-sources/otp22-mix.lock.sha256
