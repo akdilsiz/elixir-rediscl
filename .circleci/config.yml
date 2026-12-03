@@ -209,8 +209,8 @@ workflows:
           requires: [integration-redis-otp-22-redis-7]
       - integration-backend:
           name: integration-valkey-otp-24-valkey-8
-          runtime-image: cimg/elixir:1.15.8-erlang-24.3.4
-          elixir-version: "1.15.8"
+          runtime-image: cimg/elixir:1.15.7-erlang-24.3.4
+          elixir-version: "1.15.7"
           otp-version: "24.3.4"
           engine: valkey
           server-major: 8
@@ -218,8 +218,8 @@ workflows:
           requires: [integration-valkey-otp-22-valkey-8]
       - integration-backend:
           name: integration-redis-otp-24-redis-7
-          runtime-image: cimg/elixir:1.15.8-erlang-24.3.4
-          elixir-version: "1.15.8"
+          runtime-image: cimg/elixir:1.15.7-erlang-24.3.4
+          elixir-version: "1.15.7"
           otp-version: "24.3.4"
           engine: redis
           server-major: 7
@@ -283,7 +283,7 @@ workflows:
           name: integration-valkey-otp-28-valkey-8
           runtime-image: cimg/elixir:1.20.5-erlang-28.5.0
           elixir-version: "1.20.5"
-          otp-version: "28.5.0"
+          otp-version: "28.5.0.9"
           engine: valkey
           server-major: 8
           service-image: valkey/valkey:8.1.6
@@ -292,7 +292,7 @@ workflows:
           name: integration-redis-otp-28-redis-7
           runtime-image: cimg/elixir:1.20.5-erlang-28.5.0
           elixir-version: "1.20.5"
-          otp-version: "28.5.0"
+          otp-version: "28.5.0.9"
           engine: redis
           server-major: 7
           service-image: redis:7.4.9

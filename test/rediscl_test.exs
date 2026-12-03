@@ -51,12 +51,14 @@ defmodule RedisclTest do
     end
 
     defp run_database_case_in_fresh_vm!(database_case) do
+      alias Mix.Project
+
       require_loopback_test_target!()
 
       # Only the child configures and recompiles Work; the Mix VM's pool and
       # compile-time settings are never changed.
       ebin_args =
-        Mix.Project.build_path()
+        Project.build_path()
         |> Path.join("lib/*/ebin")
         |> Path.wildcard()
         |> Enum.flat_map(&["-pa", &1])
