@@ -10,10 +10,10 @@ defmodule RedisclTest do
        System.get_env("REDISCL_TEST_BACKEND") in ["valkey", "redis"] do
     alias Rediscl.Query
 
-    # Mix rejects an empty --only selection. Also reject a selected but skipped test.
+    # Require all three contracts; a partial selection must not pass.
     ExUnit.after_suite(fn %{total: total, failures: failures, excluded: excluded, skipped: skipped} ->
-      if failures == 0 and (skipped > 0 or total == excluded) do
-        raise "backend contract did not run"
+      if failures == 0 and (skipped > 0 or total - excluded != 3) do
+        raise "all three backend contracts must run"
       end
     end)
 
@@ -26,6 +26,132 @@ defmodule RedisclTest do
         {:error, _reason} -> flunk("Rediscl could not start in the CI test environment")
       end
 
+      require_expected_backend!()
+
+      key = "rediscl:ci:contract:" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+      value = "rediscl-contract-value"
+      ttl_seconds = 60
+
+      assert {:error, :undefined} = Query.get(key)
+      assert {:ok, "OK"} = Query.set_ex(key, ttl_seconds, value)
+      assert {:ok, ^value} = Query.get(key)
+      assert {:ok, ttl} = Query.command("TTL", key)
+      assert {remaining, ""} = Integer.parse(ttl)
+      assert remaining in 1..ttl_seconds
+    end
+
+    @tag backend_contract: true, timeout: 20_000
+    test "an omitted database writes only to database 0" do
+      run_database_case_in_fresh_vm!("omitted")
+    end
+
+    @tag backend_contract: true, timeout: 20_000
+    test "an explicit database 15 writes only to database 15" do
+      run_database_case_in_fresh_vm!("explicit-15")
+    end
+
+    defp run_database_case_in_fresh_vm!(database_case) do
+      require_loopback_test_target!()
+
+      # Only the child configures and recompiles Work; the Mix VM's pool and
+      # compile-time settings are never changed.
+      ebin_args =
+        Mix.Project.build_path()
+        |> Path.join("lib/*/ebin")
+        |> Path.wildcard()
+        |> Enum.flat_map(&["-pa", &1])
+
+      child = ~S"""
+      ExUnit.start(autorun: false)
+      [test_file, database_case] = System.argv()
+      Code.require_file(test_file)
+      RedisclTest.run_database_contract!(database_case)
+      """
+
+      {output, status} =
+        System.cmd("elixir", ebin_args ++ ["-e", child, "--", __ENV__.file, database_case],
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, "isolated database contract failed (#{database_case}, exit #{status})"
+      assert output =~ "isolated database contract passed: #{database_case}"
+    end
+
+    @doc false
+    def run_database_contract!(database_case) do
+      host = String.to_charlist("127.0.0.1")
+      Application.put_env(:rediscl, :host, host)
+      Application.put_env(:rediscl, :port, 6379)
+
+      {target, other} =
+        case database_case do
+          "omitted" ->
+            assert Application.fetch_env(:rediscl, :database) == :error
+            {0, 15}
+
+          "explicit-15" ->
+            Application.put_env(:rediscl, :database, 15)
+            {15, 0}
+        end
+
+      require_loopback_test_target!()
+      assert :code.is_loaded(Rediscl.Work) == false
+      Code.compiler_options(ignore_module_conflict: true)
+      Code.compile_file("lib/rediscl/work.ex")
+      assert {:ok, _} = Application.ensure_all_started(:eredis)
+      assert {:ok, _} = Application.ensure_all_started(:poolboy)
+      # Start the real application callback without loading the parent's .app
+      # compile-env manifest, which describes the parent's unmodified build.
+      assert {:ok, supervisor} = Rediscl.start(:normal, [])
+
+      try do
+        require_expected_backend!()
+
+        with_reader(host, target, fn target_reader ->
+          with_reader(host, other, fn other_reader ->
+            assert_database_isolation!(database_case, target_reader, other_reader)
+          end)
+        end)
+      after
+        Supervisor.stop(supervisor)
+      end
+
+      IO.puts("isolated database contract passed: #{database_case}")
+    end
+
+    defp with_reader(host, database, check) do
+      assert {:ok, reader} = :eredis.start_link(host: host, port: 6379, database: database)
+
+      try do
+        check.(reader)
+      after
+        :eredis.stop(reader)
+      end
+    end
+
+    defp assert_database_isolation!(database_case, target, other) do
+      suffix = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+      key = "rediscl:ci:database:#{database_case}:#{suffix}"
+      value = "rediscl-database-contract:#{database_case}"
+      ttl_seconds = 60
+      assert {:ok, :undefined} = :eredis.q(target, ["GET", key])
+      assert {:ok, :undefined} = :eredis.q(other, ["GET", key])
+      assert {:ok, "OK"} = Query.set_ex(key, ttl_seconds, value)
+
+      try do
+        assert {:ok, ^value} = :eredis.q(target, ["GET", key])
+        assert {:ok, ttl} = :eredis.q(target, ["TTL", key])
+        assert {remaining, ""} = Integer.parse(ttl)
+        assert remaining in 1..ttl_seconds
+        assert {:ok, :undefined} = :eredis.q(other, ["GET", key])
+      after
+        assert {:ok, "1"} = Query.command("DEL", key)
+      end
+
+      assert {:ok, :undefined} = :eredis.q(target, ["GET", key])
+    end
+
+    defp require_expected_backend! do
       expected = System.fetch_env!("REDISCL_TEST_BACKEND")
       deadline = System.monotonic_time(:millisecond) + 10_000
 
@@ -52,31 +178,17 @@ defmodule RedisclTest do
       unless matching_engine? and matching_major? do
         flunk("server did not report the requested backend and major version")
       end
-
-      key = "rediscl:ci:contract:" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
-      value = "rediscl-contract-value"
-      ttl_seconds = 60
-
-      assert {:error, :undefined} = Query.get(key)
-      assert {:ok, "OK"} = Query.set_ex(key, ttl_seconds, value)
-      assert {:ok, ^value} = Query.get(key)
-      assert {:ok, ttl} = Query.command("TTL", key)
-      assert {remaining, ""} = Integer.parse(ttl)
-      assert remaining in 1..ttl_seconds
     end
 
     defp require_loopback_test_target! do
       loopback_hosts = ["127.0.0.1", String.to_charlist("127.0.0.1")]
 
-      with {:ok, host} <-
-             Application.fetch_env(:rediscl, :host),
-           true <- host in loopback_hosts,
-           {:ok, 6379} <- Application.fetch_env(:rediscl, :port),
-           {:ok, database} when is_integer(database) and database > 0 <-
-             Application.fetch_env(:rediscl, :database) do
-        :ok
-      else
-        _ -> flunk("test config must explicitly select the loopback service and a non-default DB")
+      # Match the defaults in Rediscl.Work when no host or port is configured.
+      host = Application.get_env(:rediscl, :host, "127.0.0.1")
+      port = Application.get_env(:rediscl, :port, 6379)
+
+      unless host in loopback_hosts and port === 6379 do
+        flunk("test config must select the loopback service on port 6379")
       end
     end
 
