@@ -1,15 +1,335 @@
-version: 2
+version: 2.1
 jobs:
   build:
+    environment:
+      MIX_ENV: test
     docker:
-      - image: circleci/elixir:1.13.1
-      - image: circleci/redis:alpine
+      - image: cimg/elixir:1.13.4-erlang-25.0.4
+      - image: redis:7.4.9
     steps:
       - checkout
       - run: mix local.hex --force
       - run: mix local.rebar --force
-      - run: mix deps.get
+      - run: mix deps.get --only test
       - run: MIX_ENV=test mix deps.compile
-      - run: mix test
       - run: mix coveralls.circle
       - run: bash <(curl -s https://codecov.io/bash)
+
+
+  prepare-otp22-dependencies:
+    working_directory: ~/project
+    environment:
+      REDISCL_CI_DISPOSABLE: "1"
+    docker:
+      - image: hexpm/elixir:1.13.0-erlang-23.3.4.9-ubuntu-focal-20250404
+    steps:
+      - run:
+          name: Prepare checkout on the legacy Hex image
+          command: |
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates git openssh-client
+      - checkout
+      - run:
+          name: Fetch locked test sources on OTP 23 for OTP 22
+          command: |
+            stage=bundle-directory
+            exec 3>&2 2>/dev/null
+            trap 'status=$?; if (( status != 0 )); then printf "OTP 22 source preparation failed: %s (exit %d)\n" "$stage" "$status" >&3; fi' EXIT
+            mkdir -- otp22-sources
+            export MIX_DEPS_PATH="$PWD/otp22-sources/deps"
+            export MIX_BUILD_PATH
+            MIX_BUILD_PATH=$(mktemp -d)
+
+            stage=lock-before-fetch
+            sha256sum mix.lock > otp22-sources/otp22-mix.lock.sha256
+            printf 'OTP 22 source preparation: starting runtime check (expected Elixir 1.13.0 / OTP 23.3.4.9)\n'
+            for phase in vm-version hex-install hex-load dependencies; do
+              stage=$phase
+              timeout --kill-after=15s 5m bash .circleci/test-backend.sh valkey 8 1.13.0 23.3.4.9 "$phase" </dev/null >/dev/null 2>&1
+              if [[ $phase == vm-version ]]; then
+                printf 'OTP 22 source preparation: verified Elixir 1.13.0 / OTP 23.3.4.9\n'
+              fi
+            done
+            stage=lock-after-fetch
+            sha256sum --check --status otp22-sources/otp22-mix.lock.sha256
+            stage=source-bundle
+            test -d "$MIX_DEPS_PATH"
+            unexpected=$(find "$MIX_DEPS_PATH" \( -type l -o -name ebin -o -name _build -o -name '*.beam' -o -name '*.ez' \) -print -quit)
+            test -z "$unexpected"
+      - persist_to_workspace:
+          root: otp22-sources
+          paths:
+            - deps
+            - otp22-mix.lock.sha256
+
+  integration-backend:
+    parameters:
+      runtime-image:
+        type: string
+      elixir-version:
+        type: string
+      otp-version:
+        type: string
+      service-image:
+        type: string
+      engine:
+        type: enum
+        enum: [valkey, redis]
+      server-major:
+        type: integer
+      bootstrap-checkout:
+        type: boolean
+        default: false
+      prepared-dependencies:
+        type: boolean
+        default: false
+    working_directory: ~/project
+    resource_class: medium
+    environment:
+      REDISCL_CI_DISPOSABLE: "1"
+    docker:
+      - image: << parameters.runtime-image >>
+      - image: << parameters.service-image >>
+    steps:
+      - when:
+          condition: << parameters.bootstrap-checkout >>
+          steps:
+            - run:
+                name: Prepare checkout on the legacy Hex image
+                command: |
+                  apt-get update
+                  apt-get install -y --no-install-recommends ca-certificates git openssh-client
+      - checkout
+      - when:
+          condition: << parameters.prepared-dependencies >>
+          steps:
+            - run:
+                name: Require a clean dependency destination
+                command: test ! -e deps && test ! -e _build && test ! -e otp22-mix.lock.sha256
+            - attach_workspace:
+                at: .
+      - run:
+          name: VM version verification
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 1m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> vm-version
+      - run:
+          name: Hex installation
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 3m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> hex-install
+      - run:
+          name: Hex load verification
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 1m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> hex-load
+      - run:
+          name: Rebar installation
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 3m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> rebar-install
+      - run:
+          name: Dependency fetch and lock verification
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 5m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> dependencies
+      - run:
+          name: Backend contract preflight
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 2m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> backend-contract
+      - run:
+          name: Full ExUnit suite
+          when: on_success
+          command: >-
+            exec timeout --kill-after=15s 15m bash .circleci/test-backend.sh
+            << parameters.engine >> << parameters.server-major >>
+            << parameters.elixir-version >> << parameters.otp-version >> full-exunit
+
+workflows:
+  build:
+    jobs:
+      - build
+  backend-integration:
+    jobs:
+      - prepare-otp22-dependencies
+      - integration-backend:
+          name: integration-valkey-otp-22-valkey-8
+          runtime-image: hexpm/elixir:1.13.0-erlang-22.3.4.26-ubuntu-focal-20250404
+          elixir-version: "1.13.0"
+          otp-version: "22.3.4.26"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          bootstrap-checkout: true
+          prepared-dependencies: true
+          requires: [prepare-otp22-dependencies]
+      - integration-backend:
+          name: integration-redis-otp-22-redis-7
+          runtime-image: hexpm/elixir:1.13.0-erlang-22.3.4.26-ubuntu-focal-20250404
+          elixir-version: "1.13.0"
+          otp-version: "22.3.4.26"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          bootstrap-checkout: true
+          prepared-dependencies: true
+          requires: [prepare-otp22-dependencies]
+      - integration-backend:
+          name: integration-valkey-otp-23-valkey-8
+          runtime-image: hexpm/elixir:1.13.0-erlang-23.3.4.9-ubuntu-focal-20250404
+          elixir-version: "1.13.0"
+          otp-version: "23.3.4.9"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          bootstrap-checkout: true
+          requires: [integration-valkey-otp-22-valkey-8]
+      - integration-backend:
+          name: integration-redis-otp-23-redis-7
+          runtime-image: hexpm/elixir:1.13.0-erlang-23.3.4.9-ubuntu-focal-20250404
+          elixir-version: "1.13.0"
+          otp-version: "23.3.4.9"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          bootstrap-checkout: true
+          requires: [integration-redis-otp-22-redis-7]
+      - integration-backend:
+          name: integration-valkey-otp-24-valkey-8
+          runtime-image: cimg/elixir:1.15.7-erlang-24.3.4
+          elixir-version: "1.15.7"
+          otp-version: "24.3.4"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          requires: [integration-valkey-otp-22-valkey-8]
+      - integration-backend:
+          name: integration-redis-otp-24-redis-7
+          runtime-image: cimg/elixir:1.15.7-erlang-24.3.4
+          elixir-version: "1.15.7"
+          otp-version: "24.3.4"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          requires: [integration-redis-otp-22-redis-7]
+      - integration-backend:
+          name: integration-valkey-otp-25-valkey-8
+          runtime-image: cimg/elixir:1.13.4-erlang-25.0.4
+          elixir-version: "1.13.4"
+          otp-version: "25.0.4"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          requires: [integration-valkey-otp-22-valkey-8]
+      - integration-backend:
+          name: integration-redis-otp-25-redis-7
+          runtime-image: cimg/elixir:1.13.4-erlang-25.0.4
+          elixir-version: "1.13.4"
+          otp-version: "25.0.4"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          requires: [integration-redis-otp-22-redis-7]
+      - integration-backend:
+          name: integration-valkey-otp-26-valkey-8
+          runtime-image: cimg/elixir:1.15.8-erlang-26.2.1
+          elixir-version: "1.15.8"
+          otp-version: "26.2.1"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          requires: [integration-valkey-otp-22-valkey-8]
+      - integration-backend:
+          name: integration-redis-otp-26-redis-7
+          runtime-image: cimg/elixir:1.15.8-erlang-26.2.1
+          elixir-version: "1.15.8"
+          otp-version: "26.2.1"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          requires: [integration-redis-otp-22-redis-7]
+      - integration-backend:
+          name: integration-valkey-otp-27-valkey-8
+          runtime-image: cimg/elixir:1.18.2-erlang-27.2.2
+          elixir-version: "1.18.2"
+          otp-version: "27.2.2"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          requires: [integration-valkey-otp-22-valkey-8]
+      - integration-backend:
+          name: integration-redis-otp-27-redis-7
+          runtime-image: cimg/elixir:1.18.2-erlang-27.2.2
+          elixir-version: "1.18.2"
+          otp-version: "27.2.2"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          requires: [integration-redis-otp-22-redis-7]
+      - integration-backend:
+          name: integration-valkey-otp-28-valkey-8
+          runtime-image: cimg/elixir:1.20.5-erlang-28.5.0
+          elixir-version: "1.20.5"
+          otp-version: "28.5.0.9"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          requires: [integration-valkey-otp-22-valkey-8]
+      - integration-backend:
+          name: integration-redis-otp-28-redis-7
+          runtime-image: cimg/elixir:1.20.5-erlang-28.5.0
+          elixir-version: "1.20.5"
+          otp-version: "28.5.0.9"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          requires: [integration-redis-otp-22-redis-7]
+      - integration-backend:
+          name: integration-valkey-otp-29-valkey-8
+          runtime-image: cimg/elixir:1.20.5-erlang-29.1.3
+          elixir-version: "1.20.5"
+          otp-version: "29.1.3"
+          engine: valkey
+          server-major: 8
+          service-image: valkey/valkey:8.1.6
+          requires: [integration-valkey-otp-22-valkey-8]
+      - integration-backend:
+          name: integration-redis-otp-29-redis-7
+          runtime-image: cimg/elixir:1.20.5-erlang-29.1.3
+          elixir-version: "1.20.5"
+          otp-version: "29.1.3"
+          engine: redis
+          server-major: 7
+          service-image: redis:7.4.9
+          requires: [integration-redis-otp-22-redis-7]
+      - integration-backend:
+          name: integration-valkey-otp-29-valkey-9
+          runtime-image: cimg/elixir:1.20.5-erlang-29.1.3
+          elixir-version: "1.20.5"
+          otp-version: "29.1.3"
+          engine: valkey
+          server-major: 9
+          service-image: valkey/valkey:9.0.3
+          requires: [integration-valkey-otp-22-valkey-8]
+      - integration-backend:
+          name: integration-redis-otp-29-redis-8
+          runtime-image: cimg/elixir:1.20.5-erlang-29.1.3
+          elixir-version: "1.20.5"
+          otp-version: "29.1.3"
+          engine: redis
+          server-major: 8
+          service-image: redis:8.8.0
+          requires: [integration-redis-otp-22-redis-7]
