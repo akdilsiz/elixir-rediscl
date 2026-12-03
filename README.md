@@ -1,6 +1,6 @@
-# Elixir Redis Client
+# Rediscl — Elixir Client for Valkey and Redis
 
-A minimal redis client with connection pooling  
+Rediscl provides connection pooling and pipelining for standalone Valkey and Redis servers.
 
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/e9745bb88358444c9ffc1d11d0340edf)](https://app.codacy.com/gh/akdilsiz/elixir-rediscl/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![CircleCI](https://circleci.com/gh/akdilsiz/elixir-rediscl/tree/master.svg?style=svg)](https://circleci.com/gh/akdilsiz/elixir-rediscl/tree/master)
@@ -8,33 +8,49 @@ A minimal redis client with connection pooling
 [![Hex.pm](https://img.shields.io/hexpm/v/rediscl.svg)](https://hex.pm/packages/rediscl)
 [![Hex.pm](https://img.shields.io/hexpm/dt/rediscl.svg)](https://hex.pm/packages/rediscl)
 
-##TODO List
-- [ ] Completed docs 
-- [ ] All redis commands will be added.
-
 ## Features
 - Connection pooling
 - Pipe query builder (basic commands)
 - Basic Query commands
 
 ## Direction: Valkey
-The project direction is [Valkey](https://valkey.io). This is a direction, not a
-release claim: compatibility with any Valkey version and cluster mode are not
-verified or supported yet, and the package name (`rediscl`) does not change.
-The client currently targets a single standalone endpoint.
+
+[Valkey](https://valkey.io) is the primary development target. The package is
+still named `rediscl`, and the client connects to one standalone Valkey or Redis
+endpoint. It does not route commands across a cluster.
+
+Omit `:database` to use DB 0, or set an integer such as `database: 15` to use a
+different logical database. Omitting the option is not the same as passing `nil`
+or an empty string.
+
+### Tested standalone versions
+
+| Server | Erlang/OTP majors covered by CI |
+| --- | --- |
+| Valkey 8.1.6 and Redis 7.4.9 | 22, 23, 24, 25, 26, 27, 28, 29 |
+| Valkey 9.0.3 and Redis 8.8.0 | 29 |
+
+The [CircleCI matrix](.circleci/config.yml) uses a pinned Elixir version for each
+OTP major and tests each server independently.
 
 ## Runtime requirements
 
-The Mix requirement `~> 1.13` admits stable Elixir versions from 1.13.0 up to,
-but not including, 2.0.0. Use an Erlang/OTP version listed in the
-[official Elixir compatibility table](https://elixir.hexdocs.pm/1.20.5/compatibility-and-deprecations.html#between-elixir-and-erlang-otp)
-for your Elixir release. Elixir 1.13 supports OTP 22–24; OTP 25 support starts
-with Elixir 1.13.4. This is upstream compatibility, not a confirmed minimum OTP
-version or a clean-build guarantee for this library.
+The library declares Elixir `~> 1.13` (at least 1.13.0 and below 2.0.0).
+The oldest pair exercised by CI is **Elixir 1.13.0 with Erlang/OTP 22.3.4.26**:
+dependencies are unpacked on OTP 23, but compilation and tests run on OTP 22.
+For other Elixir releases, see the [official Elixir/OTP compatibility table](https://elixir.hexdocs.pm/1.20.5/compatibility-and-deprecations.html#between-elixir-and-erlang-otp).
 
-When working from this repository, the locked documentation toolchain requires
-Elixir 1.15.0 or later within the project's 1.x range. That does not change the
-library's declared Elixir requirement.
+Building the documentation with this repository's locked dependencies requires
+**Elixir 1.15 or later** within the 1.x series. That is a development requirement,
+not a higher minimum for applications using the library.
+
+## Roadmap
+
+1. **Preserve pipeline order.** Add an opt-in builder that keeps repeated commands in order and sends the supplied value to `APPEND`. Keep the existing builder unchanged.
+2. **Distinguish command errors from connection failures.** Let callers identify which commands failed and when a write may have reached the server. Never automatically retry a write whose outcome is unknown.
+3. **Own the Valkey connection layer.** Build a standalone RESP2 driver on Erlang/OTP. Remove `:eredis` once the replacement passes the existing API and reconnect tests against both Valkey and Redis.
+4. **Add Valkey Cluster support.** Route single-key commands to the node that owns the key's hash slot, refresh the slot map on `MOVED`, and follow temporary `ASK` redirects during resharding.
+5. **Expand command coverage and documentation.** Add missing commands with examples and tests against both servers. Evaluate Sentinel-based failover separately from Cluster support.
 
 ## Installation
 [available in Hex](https://hex.pm/packages/rediscl), the package can be installed
@@ -79,67 +95,86 @@ config :rediscl,
 ```
 
 ## Examples
+
+Run the snippets in order in an `iex -S mix` session with Rediscl started and
+connected to a standalone Valkey or Redis server. The prefix keeps each run's
+keys separate.
+
 ```elixir
-defmodule Example do
-    alias Rediscl
+alias Rediscl.Query
 
-    def example_one do
-        {:ok, _} = Rediscl.Query.set("key:1", "value1")
-    end
+prefix = "rediscl:example:" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+```
 
-    def example_two do
-        {:ok, value} = Rediscl.Query.get("key:1")
-    end
+### Write and read strings
 
-    def example_three do
-        {:ok, list_values} = Rediscl.Query.mget(["key:1", "key:2", "key:3"])
-    end
+`set_ex/3` sets a value with a TTL in seconds. A missing key returns
+`{:error, :undefined}` from `get/1`; `mget/1` keeps it as `:undefined` in the
+corresponding position.
 
-    def example_jsonable_one do
-      ## If you are only going to use it with a key for response
-      ## For this example, options are given based on the Jason library.
-      {:ok, _} =
-        Rediscl.Query.get(%{key: 1}, 
-          [{:json_response, true}, {:json_response_opts, [{:keys, :atoms!}]}])
-    end
-    
-    def example_jsonable_two do
-      ## If you are only going to use it with key and value.
-      {:ok, _} =
-        Rediscl.Query.set(%{key: 1}, %{value: 1}, 
-          [{:jsonable, true}, {:encode_key, true}])
-    end
+```elixir
+status_key = prefix <> ":status"
+missing_key = prefix <> ":missing"
 
-    def example_jsonable_three do
-      ## If you're going to use a query with a lot of keys and a value.
-      {:ok, _} =
-        Query.smove(%{key: 2}, %{key: 1}, "value3",
-          [{:jsonable, true}, {:encode_multiple_keys, true}])
-    end
+{:ok, "OK"} = Query.set_ex(status_key, 300, "ready")
+{:ok, "ready"} = Query.get(status_key)
+{:error, :undefined} = Query.get(missing_key)
+{:ok, ["ready", :undefined]} = Query.mget([status_key, missing_key])
+```
 
-    def example_jsonable_four do
-      ## If you're going to use a query with a lot of keys.
-      {:ok, _values} = 
-        Query.sunion([%{key: 1}, "key:2"],
-          [{:jsonable, true}, {:encode_multiple_keys, true}])
-    end    
+### Store a map as JSON
+
+This example uses a map as both the key and the value. On write, `jsonable: true`
+encodes the value and `encode_key: true` also encodes the key. On read,
+`jsonable: true` encodes that same key and `json_response: true` decodes the
+stored value. With the default Jason decoder, object keys are strings.
+
+```elixir
+profile_key = %{"profile" => prefix}
+profile = %{"name" => "Ada", "active" => true}
+
+{:ok, "OK"} = Query.set_ex(profile_key, 300, profile, jsonable: true, encode_key: true)
+{:ok, ^profile} = Query.get(profile_key, jsonable: true, json_response: true)
+```
+
+### Move a member between sets
+
+Set members have no guaranteed order, so sort the union before comparing it.
+Only the two keys created here are removed.
+
+```elixir
+inbox = prefix <> ":inbox"
+archive = prefix <> ":archive"
+
+try do
+  {:ok, "2"} = Query.sadd(inbox, ["draft", "review"])
+  {:ok, "1"} = Query.sadd(archive, ["sent"])
+  {:ok, "1"} = Query.smove(inbox, archive, "review")
+  {:ok, ["draft"]} = Query.smembers(inbox)
+  {:ok, members} = Query.sunion([inbox, archive])
+  ["draft", "review", "sent"] = Enum.sort(members)
+after
+  Query.del([inbox, archive])
 end
+```
 
-defmodule ExamplePipeBuilder do
-    import Rediscl.Query.Pipe
-    alias Rediscl.Query
+### Send commands in order with a pipeline
 
-    def example do
-        query = begin set: ["key:10", "1"],
-                      mset: ["key:11", "value2", "key:12", "value3"],
-                      lpush: ["key:13", ["-1", "-2", "-3"]],
-                      rpush: ["key:14", ["1", "2", "3"]],
-                      lrange: ["key:13", 0, "-1"],
-                      lrem: ["key:13", 1, "-1"]
+Pass an explicit list of commands to `Query.pipe/1` when order or repeated
+commands matter. The two `GET` replies below show the value before and after
+`APPEND`. A pipeline saves round trips; it is not a transaction.
 
-        {:ok, results} = Query.run_pipe(query)
-    end
-end
+```elixir
+key = prefix <> ":pipeline"
+
+commands = [
+  ["SETEX", key, "300", "draft"],
+  ["GET", key],
+  ["APPEND", key, "-ready"],
+  ["GET", key]
+]
+
+{:ok, ["OK", "draft", "11", "draft-ready"]} = Query.pipe(commands)
 ```
 
 ## Use rediscl for Mix.Task
