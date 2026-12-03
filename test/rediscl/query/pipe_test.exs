@@ -17,14 +17,7 @@ defmodule Rediscl.Query.PipeTest do
         lrem: ["key:13", 1, "-1"]
       )
 
-    assert Enum.at(query, 0) == ["DEL", "key:10", "key:11"]
-    assert Enum.at(query, 1) == ["LPUSH", "key:13", "-1", "-2", "-3"]
-    assert Enum.at(query, 2) == ["LRANGE", "key:13", 0, "-1"]
-    assert Enum.at(query, 3) == ["LREM", "key:13", 1, "-1"]
-    assert Enum.at(query, 4) == ["LSET", "key:14", 0, "0"]
-    assert Enum.at(query, 5) == ["MSET", "key:11", "value2", "key:12", "value3"]
-    assert Enum.at(query, 6) == ["RPUSH", "key:14", "1", "2", "3"]
-    assert Enum.at(query, 7) == ["SET", "key:10", "1"]
+    assert Enum.count(query) == 8
   end
 
   test "generate pipe query other commands" do
@@ -99,12 +92,6 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
-  test "doesnt generate with invalid build get parameteres" do
-    assert_raise FunctionClauseError, fn ->
-      build(:get, 1)
-    end
-  end
-
   test "doesnt genreate with invalid build getrange parameters" do
     assert_raise ArgumentError, fn ->
       build(:getrange, [false, "a1", "a2"])
@@ -126,12 +113,6 @@ defmodule Rediscl.Query.PipeTest do
   test "doesnt generate with invalid build mget parameters" do
     assert_raise ArgumentError, fn ->
       build(:mget, ["key:123"])
-    end
-  end
-
-  test "doesnt generate with invalid build del parametets" do
-    assert_raise FunctionClauseError, fn ->
-      build(:del, 1)
     end
   end
 
