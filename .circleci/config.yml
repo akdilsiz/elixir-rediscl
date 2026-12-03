@@ -32,16 +32,28 @@ jobs:
       - run:
           name: Fetch locked test sources on OTP 23 for OTP 22
           command: |
-            test ! -e deps && test ! -e _build
-            sha256sum mix.lock > otp22-mix.lock.sha256
+            stage=bundle-directory
+            exec 3>&2 2>/dev/null
+            trap 'status=$?; if (( status != 0 )); then printf "OTP 22 source preparation failed: %s (exit %d)\n" "$stage" "$status" >&3; fi' EXIT
+            mkdir -- otp22-sources
+            export MIX_DEPS_PATH="$PWD/otp22-sources/deps"
+            export MIX_BUILD_PATH
+            MIX_BUILD_PATH=$(mktemp -d)
+
+            stage=lock-before-fetch
+            sha256sum mix.lock > otp22-sources/otp22-mix.lock.sha256
             for phase in vm-version hex-install hex-load dependencies; do
-              timeout --kill-after=15s 5m bash .circleci/test-backend.sh valkey 8 1.13.0 23.3.4.9 "$phase"
+              stage=$phase
+              timeout --kill-after=15s 5m bash .circleci/test-backend.sh valkey 8 1.13.0 23.3.4.9 "$phase" >/dev/null 2>&1
             done
-            sha256sum --check --status otp22-mix.lock.sha256
-            test -d deps && test ! -e _build
-            test -z "$(find deps \( -type l -o -name ebin -o -name _build -o -name '*.beam' -o -name '*.ez' \) -print)"
+            stage=lock-after-fetch
+            sha256sum --check --status otp22-sources/otp22-mix.lock.sha256
+            stage=source-bundle
+            test -d "$MIX_DEPS_PATH"
+            unexpected=$(find "$MIX_DEPS_PATH" \( -type l -o -name ebin -o -name _build -o -name '*.beam' -o -name '*.ez' \) -print -quit)
+            test -z "$unexpected"
       - persist_to_workspace:
-          root: .
+          root: otp22-sources
           paths:
             - deps
             - otp22-mix.lock.sha256
