@@ -59,7 +59,7 @@ by adding `rediscl` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 0.1"}
+    {:rediscl, "~> 1.1.0"}
   ]
 end
 ```
