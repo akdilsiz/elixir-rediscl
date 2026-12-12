@@ -35,6 +35,18 @@ defmodule Rediscl.Query.Util do
     params
   end
 
+  @doc false
+  @spec decode_json_result(:undefined | binary(), keyword()) ::
+          {:ok, term()} | {:error, :undefined | :invalid_json}
+  def decode_json_result(:undefined, _opts), do: {:error, :undefined}
+
+  def decode_json_result(value, opts) when is_binary(value) do
+    case @json_library.decode(value, opts) do
+      {:ok, _decoded} = result -> result
+      {:error, _reason} -> {:error, :invalid_json}
+    end
+  end
+
   @doc ""
   @spec to_any(Any.t(), Keyword.t()) :: Any.t()
   def to_any(params, opts \\ []) do
