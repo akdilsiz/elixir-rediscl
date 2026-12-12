@@ -81,6 +81,65 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "after-tail"} = Query.get(owned)
   end
 
+  test "pipe_results/1 returns an empty reply list for no commands" do
+    assert Query.pipe_results([]) == {:ok, []}
+  end
+
+  test "pipe_results/1 preserves missing, failed and successful replies in order" do
+    owned = key("pipe-results:mixed")
+
+    vectors =
+      Pipe.build_ordered(
+        get: owned,
+        set: [owned, "text"],
+        incr: owned,
+        get: owned,
+        append: [owned, "-suffix"],
+        get: owned
+      )
+
+    assert {:ok,
+            [
+              {:ok, :undefined},
+              {:ok, "OK"},
+              {:error, message},
+              {:ok, "text"},
+              {:ok, "11"},
+              {:ok, "text-suffix"}
+            ]} = Query.pipe_results(vectors)
+
+    assert is_binary(message) and byte_size(message) > 0
+    assert {:ok, "text-suffix"} = Query.get(owned)
+  end
+
+  test "pipe_results/1 distinguishes an error from a success with the same reply bytes" do
+    owned = key("pipe-results:identical-bytes")
+    assert {:ok, "OK"} = Query.set(owned, "text")
+    assert [{:error, message}] = Rediscl.Work.query_pipe(Pipe.build_ordered(incr: owned))
+    assert is_binary(message) and byte_size(message) > 0
+
+    vectors = Pipe.build_ordered(incr: owned, set: [owned, message], get: owned)
+
+    assert {:ok, [{:error, ^message}, {:ok, "OK"}, {:ok, ^message}]} = Query.pipe_results(vectors)
+    assert {:ok, ^message} = Query.get(owned)
+  end
+
+  test "pipe/1 and run_pipe/1 still return flat replies in order" do
+    owned = key("pipe-results:legacy")
+    assert {:ok, "OK"} = Query.set(owned, "text")
+    assert [{:error, message}] = Rediscl.Work.query_pipe(Pipe.build_ordered(incr: owned))
+    assert is_binary(message) and byte_size(message) > 0
+
+    vectors =
+      Pipe.build_ordered(del: [owned], get: owned, set: [owned, "text"], incr: owned, get: owned)
+
+    expected = {:ok, ["1", :undefined, "OK", message, "text"]}
+
+    assert Query.pipe(vectors) == expected
+    assert Query.run_pipe(vectors) == expected
+    assert {:ok, "text"} = Query.get(owned)
+  end
+
   test "run_pipe/1 other commands" do
     query =
       Pipe.build(
