@@ -7,7 +7,11 @@ defmodule Rediscl.Work do
   @port Application.compile_env(:rediscl, :port, 6379)
   @database Application.compile_env(:rediscl, :database, 0)
   @password Application.compile_env(:rediscl, :password, "")
-  @timeout Application.compile_env(:rediscl, :timeout, 15_000)
+  # The legacy :timeout setting only ever bounded the Poolboy checkout.
+  @legacy_timeout Application.compile_env(:rediscl, :timeout, 15_000)
+  @checkout_timeout Application.compile_env(:rediscl, :checkout_timeout, @legacy_timeout)
+  @connect_timeout Application.compile_env(:rediscl, :connect_timeout, 5_000)
+  @command_timeout Application.compile_env(:rediscl, :command_timeout, 5_000)
 
   def start_link(_args) do
     GenServer.start_link(__MODULE__, [], [])
@@ -28,10 +32,10 @@ defmodule Rediscl.Work do
 
     case command do
       :query ->
-        {:reply, :eredis.q(conn, params), %{conn: conn}}
+        {:reply, :eredis.q(conn, params, @command_timeout), %{conn: conn}}
 
       :query_pipe ->
-        {:reply, :eredis.qp(conn, params), %{conn: conn}}
+        {:reply, :eredis.qp(conn, params, @command_timeout), %{conn: conn}}
     end
   end
 
@@ -43,9 +47,10 @@ defmodule Rediscl.Work do
     :poolboy.transaction(
       Rediscl,
       fn worker ->
-        GenServer.call(worker, call)
+        # A caller timeout does not cancel a write already sent to the server.
+        GenServer.call(worker, call, @command_timeout)
       end,
-      @timeout
+      @checkout_timeout
     )
   end
 
@@ -62,7 +67,7 @@ defmodule Rediscl.Work do
       port: @port,
       database: @database,
       password: to_charlist(@password),
-      timeout: @timeout,
+      connect_timeout: @connect_timeout,
       socket_options: [{:keepalive, true}]])
   end
 end

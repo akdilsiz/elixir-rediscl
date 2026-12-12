@@ -6,6 +6,119 @@ defmodule RedisclTest do
     assert :ok
   end
 
+  alias Rediscl.Work
+
+  for scenario <- ~w(defaults legacy override) do
+    @tag timeout: 20_000
+    test "worker timeout wiring with #{scenario} settings" do
+      run_timeout_case_in_fresh_vm!(unquote(scenario))
+    end
+  end
+
+  defp run_timeout_case_in_fresh_vm!(scenario) do
+    work_source = Work.module_info(:compile)[:source] |> List.to_string()
+
+    ebin_args =
+      Enum.flat_map([Rediscl, :poolboy, :eredis], fn module ->
+        path = :code.where_is_file(String.to_charlist("#{module}.beam"))
+        ["-pa", path |> List.to_string() |> Path.dirname()]
+      end)
+
+    child = ~S"""
+    ExUnit.start(autorun: false)
+    [test_file, work_source, scenario] = System.argv()
+    Code.require_file(test_file)
+    RedisclTest.assert_worker_timeouts!(work_source, scenario)
+    """
+
+    {output, status} =
+      System.cmd("elixir", ebin_args ++ ["-e", child, "--", __ENV__.file, work_source, scenario],
+        stderr_to_stdout: true
+      )
+
+    assert status == 0,
+           "isolated #{scenario} timeout contract failed (exit #{status}):\n#{output}"
+  end
+
+  @doc false
+  def assert_worker_timeouts!(work_source, scenario) do
+    {settings, {checkout, connect, command}} =
+      case scenario do
+        "defaults" ->
+          {[], {15_000, 5_000, 5_000}}
+
+        "legacy" ->
+          {[timeout: 13_701], {13_701, 5_000, 5_000}}
+
+        "override" ->
+          {[
+             timeout: 13_701,
+             checkout_timeout: 12_301,
+             connect_timeout: 4_203,
+             command_timeout: 6_107
+           ], {12_301, 4_203, 6_107}}
+      end
+
+    suffix = :crypto.strong_rand_bytes(12) |> Base.encode16(case: :lower)
+    socket = Path.join(System.tmp_dir!(), "rediscl-#{suffix}.sock")
+    refute File.exists?(socket)
+    address = {:local, String.to_charlist(socket)}
+    Application.put_all_env(rediscl: [host: address, port: 0] ++ settings)
+
+    assert :code.is_loaded(Work) == false
+    Code.compile_file(work_source)
+
+    for {module, fun, arity} <- [
+          {:poolboy, :transaction, 3},
+          {GenServer, :call, 3},
+          {:eredis, :start_link, 1},
+          {:eredis, :q, 3},
+          {:eredis, :qp, 3},
+          {:gen_tcp, :connect, 4}
+        ] do
+      Code.ensure_loaded!(module)
+      assert :erlang.trace_pattern({module, fun, arity}, true, []) == 1
+    end
+
+    vector = ["GET", "rediscl:timeout:" <> suffix]
+    vectors = [vector]
+
+    probe =
+      Task.async(fn ->
+        receive do
+          :run -> run_worker_timeout_probe!(vector, vectors)
+        end
+      end)
+
+    assert :erlang.trace(probe.pid, true, [:call, :set_on_spawn]) == 1
+    send(probe.pid, :run)
+    assert Task.await(probe, 5_000) == :ok
+
+    assert_receive {:trace, _, :call, {:poolboy, :transaction, [Rediscl, _, ^checkout]}}
+    assert_receive {:trace, _, :call, {:poolboy, :transaction, [Rediscl, _, ^checkout]}}
+    assert_receive {:trace, _, :call, {GenServer, :call, [_, %{command: :query}, ^command]}}
+    assert_receive {:trace, _, :call, {GenServer, :call, [_, %{command: :query_pipe}, ^command]}}
+    assert_receive {:trace, _, :call, {:eredis, :start_link, [options]}}
+    assert Keyword.fetch(options, :connect_timeout) == {:ok, connect}
+    assert_receive {:trace, _, :call, {:gen_tcp, :connect, [^address, 0, _, ^connect]}}
+    assert_receive {:trace, _, :call, {:eredis, :q, [_, ^vector, ^command]}}
+    assert_receive {:trace, _, :call, {:eredis, :qp, [_, ^vectors, ^command]}}
+  end
+
+  defp run_worker_timeout_probe!(vector, vectors) do
+    {:ok, pool} =
+      :poolboy.start_link(name: {:local, Rediscl}, worker_module: Work, size: 1, max_overflow: 0)
+
+    try do
+      assert Work.query(vector) == {:error, :no_connection}
+      assert Work.query_pipe(vectors) == {:error, :no_connection}
+    after
+      GenServer.stop(pool)
+    end
+
+    :ok
+  end
+
   if System.get_env("REDISCL_CI_DISPOSABLE") == "1" and
        System.get_env("REDISCL_TEST_BACKEND") in ["valkey", "redis"] do
     alias Rediscl.Query
