@@ -3,7 +3,7 @@ defmodule Rediscl.Query do
     Minimal redis command
   """
 
-  import Rediscl.Query.Util, only: [to_any: 2]
+  import Rediscl.Query.Util, only: [decode_json_result: 2, to_any: 2]
 
   alias Rediscl.Query.Api
   alias Rediscl.Query.Pipe.Result
@@ -73,6 +73,29 @@ defmodule Rediscl.Query do
   """
   def mget(keys, opts \\ []) when is_list(keys),
     do: query(Api.mget(keys, opts), opts)
+
+  @doc """
+  Reads JSON values in key order, keeping one result per key, including repeats.
+
+  A missing or non-string key returns `{:error, :undefined}` in its slot.
+  JSON `null` returns `{:ok, nil}`. A decoder error returns `{:error, :invalid_json}`
+  without discarding the other replies. A failed MGET returns its error directly.
+
+  Key encoding follows `mget/2`. Values are always decoded, regardless of
+  `:json_response`. The configured JSON library must provide `decode/2` with
+  tagged results and receives `:json_response_opts`.
+  """
+  @spec mget_json(list(), keyword()) ::
+          {:ok, [{:ok, term()} | {:error, :undefined | :invalid_json}]} | {:error, term()}
+  def mget_json(keys, opts \\ [])
+  def mget_json([], _opts), do: {:ok, []}
+
+  def mget_json(keys, opts) when is_list(keys) do
+    with {:ok, values} <- mget(keys, Keyword.delete(opts, :json_response)) do
+      decode_opts = Keyword.get(opts, :json_response_opts, [])
+      {:ok, Enum.map(values, &decode_json_result(&1, decode_opts))}
+    end
+  end
 
   @doc """
     Set a key, single value redis client

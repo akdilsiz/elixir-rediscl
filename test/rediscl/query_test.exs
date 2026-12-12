@@ -2,6 +2,7 @@ defmodule Rediscl.QueryTest do
   use ExUnit.Case, [async: true]
   doctest Rediscl
 
+  alias Jason.DecodeError
   alias Rediscl.Query
   alias Rediscl.Query.Pipe
   alias Rediscl.Query.Pipe.Result
@@ -434,6 +435,88 @@ defmodule Rediscl.QueryTest do
     mget = Query.mget([key("test:3"), key("test:4")])
 
     assert {:ok, ["test3value", "test4value"]} = mget
+  end
+
+  test "mget_json/1 keeps result slots for missing, invalid, null and repeated keys" do
+    valid = key("mget-json:valid")
+    missing = key("mget-json:missing")
+    invalid = key("mget-json:invalid")
+    null = key("mget-json:null")
+    list = key("mget-json:list")
+    last = key("mget-json:last")
+
+    assert {:ok, "OK"} = Query.set(valid, ~s({"answer":42}))
+    assert {:ok, "OK"} = Query.set(invalid, "[")
+    assert {:ok, "OK"} = Query.set(null, "null")
+    assert {:ok, "1"} = Query.rpush(list, ["preserved"])
+    assert {:ok, "OK"} = Query.set(last, "false")
+
+    assert Query.mget_json([valid, missing, invalid, null, list, valid, last]) ==
+             {:ok,
+              [
+                {:ok, %{"answer" => 42}},
+                {:error, :undefined},
+                {:error, :invalid_json},
+                {:ok, nil},
+                {:error, :undefined},
+                {:ok, %{"answer" => 42}},
+                {:ok, false}
+              ]}
+
+    assert {:ok, ~s({"answer":42})} = Query.get(valid)
+    assert {:error, :undefined} = Query.get(missing)
+    assert {:ok, "["} = Query.get(invalid)
+    assert {:ok, "null"} = Query.get(null)
+    assert {:ok, ["preserved"]} = Query.lrange(list, 0, -1)
+    assert {:ok, "false"} = Query.get(last)
+  end
+
+  test "mget_json/2 preserves map key encoding and decodes once with response options" do
+    mapped = key(%{key: :mget_json})
+    literal = key("mget-json:quoted-number")
+    encoded_key = Util.to_jstring(mapped)
+
+    assert {:ok, "OK"} = Query.set(mapped, %{value: "123"}, jsonable: true, encode_key: true)
+    assert {:ok, "OK"} = Query.set(literal, ~s("123"))
+    assert {:ok, ~s({"value":"123"})} = Query.get(encoded_key)
+    assert {:ok, ~s("123")} = Query.get(literal)
+
+    assert Query.mget_json([literal, mapped, literal],
+             jsonable: true,
+             json_response: true,
+             json_response_opts: [keys: :atoms!]
+           ) == {:ok, [{:ok, "123"}, {:ok, %{value: "123"}}, {:ok, "123"}]}
+  end
+
+  test "mget_json/1 returns an empty result for no keys" do
+    assert Query.mget_json([]) == {:ok, []}
+  end
+
+  test "legacy mget retains raw slots and still raises on missing or invalid JSON" do
+    valid = key("mget-legacy:valid")
+    missing = key("mget-legacy:missing")
+    invalid = key("mget-legacy:invalid")
+    assert {:ok, "OK"} = Query.set(valid, "null")
+    assert {:ok, "OK"} = Query.set(invalid, "[")
+
+    assert Query.mget([valid, missing, invalid, valid]) ==
+             {:ok, ["null", :undefined, "[", "null"]}
+
+    assert Query.mget([valid], json_response: true) == {:ok, [nil]}
+    assert {:error, message} = Query.mget([])
+    assert is_binary(message) and byte_size(message) > 0
+
+    assert_raise ArgumentError, fn ->
+      Query.mget([valid, missing], json_response: true)
+    end
+
+    assert_raise DecodeError, fn ->
+      Query.mget([invalid, valid], json_response: true)
+    end
+
+    assert {:ok, "null"} = Query.get(valid)
+    assert {:error, :undefined} = Query.get(missing)
+    assert {:ok, "["} = Query.get(invalid)
   end
 
   test "mset/1 with given keys and values" do
