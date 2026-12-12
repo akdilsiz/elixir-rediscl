@@ -4,7 +4,9 @@ defmodule Rediscl.QueryTest do
 
   alias Rediscl.Query
   alias Rediscl.Query.Pipe
+  alias Rediscl.Query.Pipe.Result
   alias Rediscl.Query.Util
+  alias Rediscl.Work
 
   setup do
     prefix = "rediscl:query-test:" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
@@ -79,6 +81,82 @@ defmodule Rediscl.QueryTest do
     assert length(vectors) == 5
     assert {:ok, ["OK", "before", "OK", "10", "after-tail"]} = Query.run_pipe(vectors)
     assert {:ok, "after-tail"} = Query.get(owned)
+  end
+
+  test "from_driver/1 distinguishes transport errors from command reply slots" do
+    assert Result.from_driver({:error, :no_connection}) == {:error, :no_connection}
+    assert Result.from_driver({:error, :tcp_closed}) == {:error, :tcp_closed}
+
+    message = "same reply bytes"
+    replies = [{:error, message}, {:ok, :undefined}, {:ok, message}]
+    assert Result.from_driver(replies) == {:ok, replies}
+  end
+
+  test "lrange/3 retains the WRONGTYPE prefix in a single-command error" do
+    owned = key("lrange:wrongtype")
+    value = "not-a-list"
+    assert {:ok, "OK"} = Query.set(owned, value)
+    assert {:error, "WRONGTYPE " <> _message} = Query.lrange(owned, 0, -1)
+    assert {:ok, ^value} = Query.get(owned)
+  end
+
+  test "pipe_results/1 returns an empty reply list for no commands" do
+    assert Query.pipe_results([]) == {:ok, []}
+  end
+
+  test "pipe_results/1 preserves missing, failed and successful replies in order" do
+    owned = key("pipe-results:mixed")
+
+    vectors =
+      Pipe.build_ordered(
+        get: owned,
+        set: [owned, "text"],
+        incr: owned,
+        get: owned,
+        append: [owned, "-suffix"],
+        get: owned
+      )
+
+    assert {:ok,
+            [
+              {:ok, :undefined},
+              {:ok, "OK"},
+              {:error, message},
+              {:ok, "text"},
+              {:ok, "11"},
+              {:ok, "text-suffix"}
+            ]} = Query.pipe_results(vectors)
+
+    assert is_binary(message) and byte_size(message) > 0
+    assert {:ok, "text-suffix"} = Query.get(owned)
+  end
+
+  test "pipe_results/1 distinguishes an error from a success with the same reply bytes" do
+    owned = key("pipe-results:identical-bytes")
+    assert {:ok, "OK"} = Query.set(owned, "text")
+    assert [{:error, message}] = Work.query_pipe(Pipe.build_ordered(incr: owned))
+    assert is_binary(message) and byte_size(message) > 0
+
+    vectors = Pipe.build_ordered(incr: owned, set: [owned, message], get: owned)
+
+    assert {:ok, [{:error, ^message}, {:ok, "OK"}, {:ok, ^message}]} = Query.pipe_results(vectors)
+    assert {:ok, ^message} = Query.get(owned)
+  end
+
+  test "pipe/1 and run_pipe/1 still return flat replies in order" do
+    owned = key("pipe-results:legacy")
+    assert {:ok, "OK"} = Query.set(owned, "text")
+    assert [{:error, message}] = Work.query_pipe(Pipe.build_ordered(incr: owned))
+    assert is_binary(message) and byte_size(message) > 0
+
+    vectors =
+      Pipe.build_ordered(del: [owned], get: owned, set: [owned, "text"], incr: owned, get: owned)
+
+    expected = {:ok, ["1", :undefined, "OK", message, "text"]}
+
+    assert Query.pipe(vectors) == expected
+    assert Query.run_pipe(vectors) == expected
+    assert {:ok, "text"} = Query.get(owned)
   end
 
   test "run_pipe/1 other commands" do

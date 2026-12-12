@@ -6,6 +6,7 @@ defmodule Rediscl.Query do
   import Rediscl.Query.Util, only: [to_any: 2]
 
   alias Rediscl.Query.Api
+  alias Rediscl.Query.Pipe.Result
   alias Rediscl.Work
 
   @doc """
@@ -557,6 +558,23 @@ defmodule Rediscl.Query do
   """
   def pipe(queries) when is_list(queries),
     do: parse_response(Work.query_pipe(queries), :pipe)
+
+  @doc """
+  Runs a pipeline and preserves the status of each reply in command order.
+
+  The outer `{:ok, replies}` means the server returned a reply for each
+  command, not that every command succeeded. A missing key is returned as
+  `{:ok, :undefined}` and server errors retain their original message.
+
+  A connection error returned by the driver is passed through as
+  `{:error, reason}`. It does not establish whether writes took effect.
+  This function does not retry commands or intercept process exits.
+  """
+  @spec pipe_results([list()]) :: {:ok, [Result.reply()]} | {:error, term()}
+  def pipe_results([]), do: {:ok, []}
+
+  def pipe_results(queries) when is_list(queries),
+    do: Result.from_driver(Work.query_pipe(queries))
 
   # @doc false
   # defp query(method, key, values) when is_list(values),
