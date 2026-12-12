@@ -4,6 +4,89 @@ defmodule Rediscl.Query.PipeTest do
 
   import Rediscl.Query.Pipe
 
+  test "ordered builder handles empty and single entries" do
+    assert build_ordered([]) == []
+    assert build_ordered(get: "only-key") == [["GET", "only-key"]]
+  end
+
+  test "ordered builder preserves repeated commands for distinct targets" do
+    commands = [set: ["first", "one"], get: "first", set: ["second", "two"], get: "second"]
+
+    assert build_ordered(commands) == [
+             ["SET", "first", "one"],
+             ["GET", "first"],
+             ["SET", "second", "two"],
+             ["GET", "second"]
+           ]
+  end
+
+  test "ordered builder keeps every position across more than 32 SET entries" do
+    commands =
+      Enum.flat_map(1..36, fn n ->
+        set = {:set, ["same-key", "value-#{n}"]}
+
+        if rem(n, 9) == 0, do: [set, set, {:get, "same-key"}], else: [set]
+      end)
+
+    expected =
+      for n <- 1..36, reduce: [] do
+        vectors ->
+          set = ["SET", "same-key", "value-#{n}"]
+
+          if rem(n, 9) == 0,
+            do: [["GET", "same-key"], set, set | vectors],
+            else: [set | vectors]
+      end
+
+    vectors = build_ordered(commands)
+    assert length(vectors) == length(commands)
+    assert vectors == Enum.reverse(expected)
+  end
+
+  test "ordered append keeps the supplied binary key and value" do
+    assert build_ordered(append: ["append-key", "suffix"]) == [
+             ["APPEND", "append-key", "suffix"]
+           ]
+
+    assert build_ordered(append: ["append-key", <<0, 255>>]) == [
+             ["APPEND", "append-key", <<0, 255>>]
+           ]
+  end
+
+  test "ordered append keeps integer values including zero" do
+    assert build_ordered(append: ["append-key", 42], append: ["append-key", 0]) == [
+             ["APPEND", "append-key", 42],
+             ["APPEND", "append-key", 0]
+           ]
+  end
+
+  test "ordered append rejects invalid shape, key and value" do
+    for args <- [
+          [],
+          ["append-key"],
+          ["append-key", "suffix", "extra"],
+          "not a list",
+          ["append-key" | "suffix"],
+          [1, "suffix"],
+          [%{}, 0],
+          ["append-key", :invalid],
+          ["append-key", 1.5],
+          ["append-key", ["suffix"]]
+        ] do
+      assert_raise ArgumentError, "append given parameters not valid", fn ->
+        build_ordered(append: args)
+      end
+    end
+  end
+
+  test "legacy begin and build keep their repeated-command and append vectors" do
+    assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
+    assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
+    assert begin(append: ["append-key", "suffix"]) == [["APPEND", "append-key", "append-key"]]
+    assert build(append: ["append-key", "suffix"]) == [["APPEND", "append-key", "append-key"]]
+    assert build(:append, ["append-key", "suffix"]) == ["APPEND", "append-key", "append-key"]
+  end
+
   test "generate pipe query" do
     query =
       begin(

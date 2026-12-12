@@ -56,6 +56,31 @@ defmodule Rediscl.QueryTest do
     assert {:ok, _results} = Query.run_pipe(query)
   end
 
+  test "run_pipe/1 preserves ordered writes and reads on one key" do
+    owned = key("ordered-pipe")
+
+    assert_raise ArgumentError, "append given parameters not valid", fn ->
+      Query.run_pipe(
+        Pipe.build_ordered(set: [owned, "must-not-write"], append: [owned, :invalid])
+      )
+    end
+
+    assert {:error, :undefined} = Query.get(owned)
+
+    vectors =
+      Pipe.build_ordered(
+        set: [owned, "before"],
+        get: owned,
+        set: [owned, "after"],
+        append: [owned, "-tail"],
+        get: owned
+      )
+
+    assert length(vectors) == 5
+    assert {:ok, ["OK", "before", "OK", "10", "after-tail"]} = Query.run_pipe(vectors)
+    assert {:ok, "after-tail"} = Query.get(owned)
+  end
+
   test "run_pipe/1 other commands" do
     query =
       Pipe.build(

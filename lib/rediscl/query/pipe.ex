@@ -140,6 +140,21 @@ defmodule Rediscl.Query.Pipe do
     build(pipes)
   end
 
+  @doc """
+  Builds a list of commands in the order given, keeping repeated commands.
+
+  Unlike `build/1`, this function uses the supplied value for `:append`.
+  Pass `[key, value]` with a binary key and a binary or integer value.
+  Other commands use the same builders as `build/1`.
+
+  The returned list can be passed to `Rediscl.Query.pipe/1`. Building the
+  list does not send any commands or change how replies are handled.
+  """
+  @spec build_ordered(keyword()) :: [list()]
+  def build_ordered(pipes) when is_list(pipes) do
+    Enum.map(pipes, &build_ordered_command/1)
+  end
+
   @doc ""
   def build(pipes) when is_list(pipes) do
     Enum.into(pipes, %{})
@@ -357,6 +372,17 @@ defmodule Rediscl.Query.Pipe do
 
     lrem(Enum.at(expr, 0), Enum.at(expr, 1), Enum.at(expr, 2))
   end
+
+  defp build_ordered_command({:append, [key, value]})
+       when is_binary(key) and (is_binary(value) or is_integer(value)) do
+    append(key, value)
+  end
+
+  defp build_ordered_command({:append, _args}) do
+    raise ArgumentError, "append given parameters not valid"
+  end
+
+  defp build_ordered_command(command), do: build(command)
 
   @doc false
   defp typeof!(v) do
