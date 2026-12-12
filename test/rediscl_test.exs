@@ -16,6 +16,10 @@ defmodule RedisclTest do
   end
 
   defp run_timeout_case_in_fresh_vm!(scenario) do
+    run_worker_case_in_fresh_vm!("timeout", scenario)
+  end
+
+  defp run_worker_case_in_fresh_vm!(check, scenario) do
     work_source = Work.module_info(:compile)[:source] |> List.to_string()
 
     ebin_args =
@@ -26,18 +30,23 @@ defmodule RedisclTest do
 
     child = ~S"""
     ExUnit.start(autorun: false)
-    [test_file, work_source, scenario] = System.argv()
+    [test_file, work_source, check, scenario] = System.argv()
     Code.require_file(test_file)
-    RedisclTest.assert_worker_timeouts!(work_source, scenario)
+    case check do
+      "timeout" -> RedisclTest.assert_worker_timeouts!(work_source, scenario)
+      "lifecycle" -> RedisclTest.assert_worker_lifecycle!(work_source, scenario)
+    end
     """
 
     {output, status} =
-      System.cmd("elixir", ebin_args ++ ["-e", child, "--", __ENV__.file, work_source, scenario],
+      System.cmd(
+        "elixir",
+        ebin_args ++ ["-e", child, "--", __ENV__.file, work_source, check, scenario],
         stderr_to_stdout: true
       )
 
     assert status == 0,
-           "isolated #{scenario} timeout contract failed (exit #{status}):\n#{output}"
+           "isolated #{scenario} worker contract failed (exit #{status}):\n#{output}"
   end
 
   @doc false
@@ -117,6 +126,195 @@ defmodule RedisclTest do
     end
 
     :ok
+  end
+
+  for scenario <- ~w(init_failure normal_exit restart_failure linked_shutdown normal_shutdown) do
+    @tag timeout: 20_000
+    test "worker lifecycle: #{scenario}" do
+      run_worker_case_in_fresh_vm!("lifecycle", unquote(scenario))
+    end
+  end
+
+  test "worker EXIT callback stops only for an abnormal active-client exit" do
+    {former, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^former, :normal}, 2_000
+    current = self()
+    state = %{conn: current}
+
+    assert Work.handle_info({:EXIT, current, :killed}, state) == {:stop, :killed, state}
+    assert Work.handle_info({:EXIT, current, :normal}, state) == {:noreply, state}
+    assert Work.handle_info({:EXIT, former, :killed}, state) == {:noreply, state}
+  end
+
+  @tag timeout: 5_000
+  test "normal worker cleanup tolerates a dead or unresponsive owned process" do
+    {dead, dead_monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^dead_monitor, :process, ^dead, :normal}, 2_000
+    assert Work.terminate(:normal, %{conn: dead}) == :ok
+
+    {blocked, blocked_monitor} =
+      spawn_monitor(fn ->
+        receive do
+          :finish -> :ok
+        end
+      end)
+
+    try do
+      assert Work.terminate(:normal, %{conn: blocked}) == :ok
+      assert_receive {:DOWN, ^blocked_monitor, :process, ^blocked, :shutdown}, 2_000
+    after
+      if Process.alive?(blocked), do: Process.exit(blocked, :kill)
+    end
+  end
+
+  @doc false
+  def assert_worker_lifecycle!(work_source, scenario) do
+    # Keep the disposable test caller alive when its linked Worker exits.
+    Process.flag(:trap_exit, true)
+    suffix = Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+    socket = Path.join(System.tmp_dir!(), "rediscl-#{suffix}.sock")
+    refute File.exists?(socket)
+    Application.put_all_env(rediscl: [host: {:local, String.to_charlist(socket)}, port: 0])
+    Code.compiler_options(ignore_module_conflict: true)
+
+    case scenario do
+      "init_failure" ->
+        load_lifecycle_work(work_source, :invalid_database)
+        assert {:stop, {:function_clause, _} = reason} = Work.init([])
+        assert Work.start_link([]) == {:error, reason}
+
+      "normal_exit" ->
+        load_lifecycle_work(work_source, 0)
+
+        with_lifecycle_worker(fn worker, client ->
+          assert Work.ensure(client) == client
+          assert lifecycle_call(worker, :query) == {:error, :no_connection}
+          assert :sys.get_state(worker).conn == client
+
+          stop_lifecycle_client(client)
+          assert lifecycle_call(worker, :query_pipe) == {:error, :no_connection}
+          assert %{conn: replacement} = :sys.get_state(worker)
+          assert replacement != client and Process.alive?(replacement)
+          assert lifecycle_call(worker, :query) == {:error, :no_connection}
+          assert :sys.get_state(worker).conn == replacement
+        end)
+
+      "restart_failure" ->
+        load_lifecycle_work(work_source, 0)
+
+        with_lifecycle_worker(fn worker, client ->
+          stop_lifecycle_client(client)
+          load_lifecycle_work(work_source, :invalid_database)
+          trace_lifecycle_worker(worker)
+          assert :erlang.trace(worker, true, [:receive]) == 1
+
+          failed_exits =
+            for command <- [:query, :query_pipe] do
+              assert lifecycle_call(worker, command) == {:error, :no_connection}
+              assert :sys.get_state(worker).conn == client
+              delivered = :erlang.trace_delivered(worker)
+              assert_receive {:trace_delivered, ^worker, ^delivered}, 2_000
+              assert_received {:trace, ^worker, :call, {:eredis, :start_link, [_options]}}
+              refute_received {:trace, ^worker, :call, {:eredis, :start_link, _}}
+              refute_received {:trace, ^worker, :call, {:eredis, :q, _}}
+              refute_received {:trace, ^worker, :call, {:eredis, :qp, _}}
+
+              assert_receive {:trace, ^worker, :receive,
+                              {:EXIT, failed, {:function_clause, _}} = exit},
+                             2_000
+
+              refute failed == client
+              exit
+            end
+
+          load_lifecycle_work(work_source, 0)
+          assert lifecycle_call(worker, :query) == {:error, :no_connection}
+          assert %{conn: replacement} = state = :sys.get_state(worker)
+          assert replacement != client and Process.alive?(replacement)
+
+          for exit <- [{:EXIT, client, :normal} | failed_exits] do
+            assert Work.handle_info(exit, state) == {:noreply, state}
+          end
+        end)
+
+      "linked_shutdown" ->
+        load_lifecycle_work(work_source, 0)
+
+        with_lifecycle_worker(fn worker, client ->
+          monitor = Process.monitor(worker)
+          Process.exit(client, :kill)
+          assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 2_000
+        end)
+
+        {:ok, supervisor} = Supervisor.start_link([Work], strategy: :one_for_one)
+
+        try do
+          [{_, worker, :worker, _}] = Supervisor.which_children(supervisor)
+          %{conn: client} = :sys.get_state(worker)
+          worker_monitor = Process.monitor(worker)
+          client_monitor = Process.monitor(client)
+          :ok = Supervisor.stop(supervisor, :shutdown)
+          assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :shutdown}, 2_000
+          assert_receive {:DOWN, ^client_monitor, :process, ^client, _reason}, 2_000
+        after
+          if Process.alive?(supervisor), do: Supervisor.stop(supervisor, :shutdown)
+        end
+
+      "normal_shutdown" ->
+        load_lifecycle_work(work_source, 0)
+
+        with_lifecycle_worker(fn worker, client ->
+          monitor = Process.monitor(client)
+
+          try do
+            assert :ok = GenServer.stop(worker, :normal)
+            assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
+          after
+            if Process.alive?(client), do: :eredis.stop(client)
+          end
+        end)
+    end
+  end
+
+  defp load_lifecycle_work(source, database) do
+    Application.put_env(:rediscl, :database, database)
+    Code.compile_file(source)
+  end
+
+  defp with_lifecycle_worker(check) do
+    assert {:ok, worker} = Work.start_link([])
+    assert %{conn: client} = :sys.get_state(worker)
+    assert Process.alive?(client)
+
+    try do
+      check.(worker, client)
+    after
+      if Process.alive?(worker) do
+        %{conn: current} = :sys.get_state(worker)
+        if Process.alive?(current), do: :eredis.stop(current)
+        GenServer.stop(worker)
+      end
+    end
+  end
+
+  defp stop_lifecycle_client(client) do
+    monitor = Process.monitor(client)
+    assert :ok = :eredis.stop(client)
+    assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
+  end
+
+  defp lifecycle_call(worker, command) do
+    vector = ["GET", "rediscl:lifecycle:read-only"]
+    params = if command == :query, do: vector, else: [vector]
+    GenServer.call(worker, %{command: command, params: params})
+  end
+
+  defp trace_lifecycle_worker(worker) do
+    for {fun, arity} <- [start_link: 1, q: 3, qp: 3] do
+      assert :erlang.trace_pattern({:eredis, fun, arity}, true, []) == 1
+    end
+
+    assert :erlang.trace(worker, true, [:call]) == 1
   end
 
   if System.get_env("REDISCL_CI_DISPOSABLE") == "1" and
