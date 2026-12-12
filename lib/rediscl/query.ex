@@ -6,6 +6,7 @@ defmodule Rediscl.Query do
   import Rediscl.Query.Util, only: [to_any: 2]
 
   alias Rediscl.Query.Api
+  alias Rediscl.Query.Pipe.Result
   alias Rediscl.Work
 
   @doc """
@@ -569,15 +570,11 @@ defmodule Rediscl.Query do
   `{:error, reason}`. It does not establish whether writes took effect.
   This function does not retry commands or intercept process exits.
   """
-  @spec pipe_results([list()]) :: {:ok, [{:ok, term()} | {:error, binary()}]} | {:error, term()}
+  @spec pipe_results([list()]) :: {:ok, [Result.reply()]} | {:error, term()}
   def pipe_results([]), do: {:ok, []}
 
-  def pipe_results(queries) when is_list(queries) do
-    case Work.query_pipe(queries) do
-      {:error, _reason} = error -> error
-      replies when is_list(replies) -> {:ok, replies}
-    end
-  end
+  def pipe_results(queries) when is_list(queries),
+    do: Result.from_driver(Work.query_pipe(queries))
 
   # @doc false
   # defp query(method, key, values) when is_list(values),
