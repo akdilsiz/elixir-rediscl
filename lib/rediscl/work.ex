@@ -17,30 +17,71 @@ defmodule Rediscl.Work do
     GenServer.start_link(__MODULE__, [], [])
   end
 
+  @impl true
   def init(_) do
+    # A failed start_link can also signal an exit to the worker.
+    Process.flag(:trap_exit, true)
+
     case build_conn() do
-      {:ok, conn} ->
-        {:ok, %{conn: conn}}
-
-      {:error, error} ->
-        {:error, error}
+      {:ok, conn} -> {:ok, %{conn: conn}}
+      {:error, reason} -> {:stop, reason}
     end
   end
 
-  def handle_call(%{command: command, params: params}, _from, %{conn: conn}) do
-    conn = __MODULE__.ensure(conn)
+  @impl true
+  def handle_call(%{command: command, params: params}, _from, %{conn: conn} = state) do
+    case ensure(conn) do
+      {:error, :no_connection} = error ->
+        {:reply, error, state}
 
-    case command do
-      :query ->
-        {:reply, :eredis.q(conn, params, @command_timeout), %{conn: conn}}
+      client when is_pid(client) ->
+        # Never retry after dispatch: a lost reply does not rule out a write.
+        reply =
+          case command do
+            :query -> :eredis.q(client, params, @command_timeout)
+            :query_pipe -> :eredis.qp(client, params, @command_timeout)
+          end
 
-      :query_pipe ->
-        {:reply, :eredis.qp(conn, params, @command_timeout), %{conn: conn}}
+        {:reply, reply, %{state | conn: client}}
     end
   end
 
-  def ensure(conn) do
-    if Process.alive?(conn), do: conn, else: elem(build_conn(), 1)
+  @impl true
+  def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) when reason != :normal do
+    # Preserve the original linked failure for the active client only.
+    {:stop, reason, state}
+  end
+
+  # A normal close is handled on the next call. An unsuccessful start never
+  # owned the connection, so its exit must not take down a later client.
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # A normal exit does not propagate over a link. Stop the owned client
+  # explicitly, even when its socket is disconnected or reconnecting.
+  @impl true
+  def terminate(:normal, %{conn: conn}) do
+    GenServer.stop(conn, :normal, 1_000)
+  catch
+    :exit, _reason ->
+      # The client may have exited concurrently or be blocked in connect.
+      Process.exit(conn, :shutdown)
+      :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
+
+  @doc false
+  @spec ensure(pid()) :: pid() | {:error, :no_connection}
+  def ensure(conn) when is_pid(conn) do
+    # A live eredis process manages its own socket reconnection.
+    if Process.alive?(conn) do
+      conn
+    else
+      case build_conn() do
+        {:ok, client} -> client
+        {:error, _reason} -> {:error, :no_connection}
+      end
+    end
   end
 
   def perform(call) do
