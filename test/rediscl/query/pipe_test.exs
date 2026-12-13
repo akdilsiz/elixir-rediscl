@@ -418,6 +418,153 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "builds ordered sampling and one-page scans without changing argument bytes" do
+    key = <<255, 0, 128>>
+    pattern = <<128, 0, 42, 255>>
+
+    commands = [
+      srandmember: key,
+      sscan: [key, [0]],
+      zscan: [key, ["00042", "cOuNt", 7, "mAtCh", pattern]],
+      srandmember: [key, -3],
+      sscan: [key, [21, "MaTcH", pattern, "CoUnT", 3]],
+      srandmember: [key, 0],
+      zscan: [key, ["0", "MATCH", ""]],
+      srandmember: [key, 2],
+      sscan: [key, ["9", "count", 1]],
+      srandmember: key
+    ]
+
+    assert build_ordered(commands, set_sampling_and_scans: true) == [
+             ["SRANDMEMBER", key],
+             ["SSCAN", key, 0],
+             ["ZSCAN", key, "00042", "cOuNt", 7, "mAtCh", pattern],
+             ["SRANDMEMBER", key, -3],
+             ["SSCAN", key, 21, "MaTcH", pattern, "CoUnT", 3],
+             ["SRANDMEMBER", key, 0],
+             ["ZSCAN", key, "0", "MATCH", ""],
+             ["SRANDMEMBER", key, 2],
+             ["SSCAN", key, "9", "count", 1],
+             ["SRANDMEMBER", key]
+           ]
+  end
+
+  test "sampling and scans are opt-in and independent of the older read options" do
+    commands = [srandmember: "k", sscan: ["k", [0]], zscan: ["k", ["0"]]]
+
+    old_commands = [
+      scard: "k",
+      smembers: "k",
+      zscore: ["k", "a"],
+      zrange: ["k", 0, -1],
+      zrangebyscore: ["k", "-inf", "+inf"]
+    ]
+
+    old_opts = [
+      cardinality: true,
+      set_reads: true,
+      sorted_set_reads: true,
+      sorted_set_ranges: true,
+      sorted_set_by_score_lex: true
+    ]
+
+    opts = [{:set_sampling_and_scans, true} | old_opts]
+
+    expected = [
+      ["SRANDMEMBER", "k"],
+      ["SSCAN", "k", 0],
+      ["ZSCAN", "k", "0"],
+      ["SCARD", "k"],
+      ["SMEMBERS", "k"],
+      ["ZSCORE", "k", "a"],
+      ["ZRANGE", "k", 0, -1],
+      ["ZRANGEBYSCORE", "k", "-inf", "+inf"]
+    ]
+
+    for flags <- [opts, Enum.reverse(opts)] do
+      assert build_ordered(commands ++ old_commands, flags) == expected
+    end
+
+    for command <- old_commands do
+      assert_raise FunctionClauseError, fn ->
+        build_ordered([command], set_sampling_and_scans: true)
+      end
+    end
+
+    for {name, args} = command <- commands do
+      assert_raise FunctionClauseError, fn ->
+        Macro.expand_once(quote(do: begin(unquote([command]))), __ENV__)
+      end
+
+      assert_raise FunctionClauseError, fn -> build([command]) end
+      assert_raise FunctionClauseError, fn -> build(name, args) end
+      assert_raise FunctionClauseError, fn -> build_ordered([command]) end
+
+      for flags <- [[set_sampling_and_scans: false], old_opts] do
+        assert_raise FunctionClauseError, fn -> build_ordered([command], flags) end
+      end
+    end
+  end
+
+  test "rejects malformed sampling arguments, scan cursors and scan options" do
+    for args <- [:k, [[?k], 1], ["k"], ["k", nil], ["k", "1"], ["k", 1.0], ["k", 1, 2]] do
+      assert_raise ArgumentError, fn ->
+        build_ordered([srandmember: args], set_sampling_and_scans: true)
+      end
+    end
+
+    for name <- [:sscan, :zscan], args <- ["k", ["k", 0], [:k, [0]], ["k", []], ["k", [0], 1]] do
+      assert_raise ArgumentError, fn ->
+        build_ordered([{name, args}], set_sampling_and_scans: true)
+      end
+    end
+
+    invalid_pages = [
+      [-1],
+      [0.0],
+      [""],
+      ["-1"],
+      ["+1"],
+      ["1 "],
+      ["1x"],
+      ["١"],
+      [<<255>>],
+      [0, "MATCH"],
+      [0, "MATCH", :pattern],
+      [0, "MATCH", "*", "match", "a*"],
+      [0, "COUNT"],
+      [0, "COUNT", 0],
+      [0, "COUNT", -1],
+      [0, "COUNT", "1"],
+      [0, "COUNT", 1.0],
+      [0, "count", 1, "COUNT", 2],
+      [0, "TYPE", "set"],
+      [0, :match, "*"],
+      [0, ["MATCH", "*"]],
+      [0, "MATCH", "*", "COUNT", 1, "extra"]
+    ]
+
+    for name <- [:sscan, :zscan], page <- invalid_pages do
+      assert_raise ArgumentError, fn ->
+        build_ordered([{name, ["k", page]}], set_sampling_and_scans: true)
+      end
+    end
+  end
+
+  test "rejects invalid sampling and scan opt-in options" do
+    commands = [srandmember: "k"]
+
+    for opts <- [
+          [set_sampling_and_scans: :yes],
+          [set_sampling_and_scans: true, set_sampling_and_scans: false],
+          [set_sampling_and_scans: true, sorted_set_by_score_lex: :yes],
+          [set_sampling_and_scans: true, unknown: true],
+          %{set_sampling_and_scans: true}
+        ] do
+      assert_raise ArgumentError, fn -> build_ordered(commands, opts) end
+    end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]

@@ -172,6 +172,11 @@ defmodule Rediscl.Query.Pipe do
   Set `sorted_set_by_score_lex: true` for ZRANGEBYSCORE and ZRANGEBYLEX
   with `[key, min, max]`, or ZREVRANGEBYSCORE and ZREVRANGEBYLEX with
   `[key, max, min]`. Bounds are passed unchanged.
+  Set `set_sampling_and_scans: true` for `srandmember: key` or
+  `srandmember: [key, count]` with any integer count, and for one page of
+  SSCAN or ZSCAN with `[key, [cursor | options]]`. Use a non-negative integer
+  or a binary of ASCII digits for the cursor. Optional MATCH (binary pattern)
+  and COUNT (positive integer) may each appear once, in either order.
   Keys and members must be binaries. All options are off by default.
   """
   @spec build_ordered(keyword(), keyword()) :: [list()]
@@ -182,6 +187,7 @@ defmodule Rediscl.Query.Pipe do
     sorted_set_reads = Map.get(flags, :sorted_set_reads, false)
     sorted_set_ranges = Map.get(flags, :sorted_set_ranges, false)
     sorted_set_by_score_lex = Map.get(flags, :sorted_set_by_score_lex, false)
+    set_sampling_and_scans = Map.get(flags, :set_sampling_and_scans, false)
 
     if true in Map.values(flags) do
       Enum.map(pipes, fn
@@ -229,6 +235,19 @@ defmodule Rediscl.Query.Pipe do
         when sorted_set_by_score_lex and
                name in [:zrangebyscore, :zrevrangebyscore, :zrangebylex, :zrevrangebylex] ->
           build_sorted_set_by_score_lex(name, args)
+
+        {:srandmember, key} when set_sampling_and_scans and is_binary(key) ->
+          srandmember(key)
+
+        {:srandmember, [key, count]}
+        when set_sampling_and_scans and is_binary(key) and is_integer(count) ->
+          srandmember(key, count)
+
+        {:srandmember, _} when set_sampling_and_scans ->
+          raise ArgumentError, "srandmember requires a binary key or [binary_key, integer_count]"
+
+        {name, args} when set_sampling_and_scans and name in [:sscan, :zscan] ->
+          build_set_scan(name, args)
 
         command ->
           build_ordered_command(command)
@@ -279,12 +298,45 @@ defmodule Rediscl.Query.Pipe do
   defp build_sorted_set_by_score_lex(_, _),
     do: raise(ArgumentError, "invalid ordered sorted set range command")
 
+  defp build_set_scan(name, [key, [cursor | options] = values]) when is_binary(key) do
+    unless valid_scan_cursor?(cursor) and valid_scan_options?(options, ["MATCH", "COUNT"]) do
+      raise ArgumentError, "invalid scan cursor or options"
+    end
+
+    case name do
+      :sscan -> sscan(key, values)
+      :zscan -> zscan(key, values)
+    end
+  end
+
+  defp build_set_scan(_, _),
+    do: raise(ArgumentError, "sscan and zscan require [binary_key, [cursor | options]]")
+
+  defp valid_scan_cursor?(cursor) when is_integer(cursor), do: cursor >= 0
+  defp valid_scan_cursor?(cursor) when is_binary(cursor), do: Regex.match?(~r/\A[0-9]+\z/, cursor)
+  defp valid_scan_cursor?(_), do: false
+
+  defp valid_scan_options?([], _allowed), do: true
+
+  defp valid_scan_options?([name, value | rest], allowed) when is_binary(name) do
+    option = String.upcase(name, :ascii)
+
+    option in allowed and valid_scan_value?(option, value) and
+      valid_scan_options?(rest, List.delete(allowed, option))
+  end
+
+  defp valid_scan_options?(_, _), do: false
+
+  defp valid_scan_value?("MATCH", pattern), do: is_binary(pattern)
+  defp valid_scan_value?("COUNT", count), do: is_integer(count) and count > 0
+
   @ordered_options [
     :cardinality,
     :set_reads,
     :sorted_set_reads,
     :sorted_set_ranges,
-    :sorted_set_by_score_lex
+    :sorted_set_by_score_lex,
+    :set_sampling_and_scans
   ]
 
   defp ordered_flags!(opts) do
@@ -297,6 +349,12 @@ defmodule Rediscl.Query.Pipe do
 
       _, _ ->
         cond do
+          Keyword.has_key?(opts, :set_sampling_and_scans) ->
+            raise ArgumentError,
+                  "expected unique :cardinality, :set_reads, :sorted_set_reads, " <>
+                    ":sorted_set_ranges, :sorted_set_by_score_lex and " <>
+                    ":set_sampling_and_scans boolean options"
+
           Keyword.has_key?(opts, :sorted_set_by_score_lex) ->
             raise ArgumentError,
                   "expected unique :cardinality, :set_reads, :sorted_set_reads, " <>

@@ -455,6 +455,95 @@ defmodule Rediscl.QueryTest do
     assert Query.pipe_results(vectors) == {:ok, [error, error, error, error]}
   end
 
+  test "samples a singleton without removing it, with or without a count" do
+    owned = key("ordered-srandmember")
+    assert Query.sadd(owned, "singleton") == {:ok, "1"}
+
+    commands = [
+      srandmember: owned,
+      srandmember: [owned, -3],
+      srandmember: [owned, 0],
+      srandmember: [owned, 2],
+      srandmember: owned
+    ]
+
+    assert Query.pipe_results(Pipe.build_ordered(commands, set_sampling_and_scans: true)) ==
+             {:ok,
+              [
+                {:ok, "singleton"},
+                {:ok, ["singleton", "singleton", "singleton"]},
+                {:ok, []},
+                {:ok, ["singleton"]},
+                {:ok, "singleton"}
+              ]}
+
+    assert Query.smembers(owned) == {:ok, ["singleton"]}
+  end
+
+  test "scans a small set page with and without a match filter" do
+    owned = key("ordered-sscan")
+    assert Query.sadd(owned, ["12", "19", "24"]) == {:ok, "3"}
+
+    commands = [
+      sscan: [owned, [0]],
+      sscan: [owned, ["0", "cOuNt", 100, "mAtCh", "1*"]]
+    ]
+
+    assert {:ok, [{:ok, ["0", all_members]}, {:ok, ["0", matched_members]}]} =
+             Query.pipe_results(Pipe.build_ordered(commands, set_sampling_and_scans: true))
+
+    assert Enum.sort(all_members) == ["12", "19", "24"]
+    assert Enum.sort(matched_members) == ["12", "19"]
+  end
+
+  test "scans a small sorted set page and keeps each member paired with its score" do
+    owned = key("ordered-zscan")
+
+    for {member, score} <- [{"keep:low", -9}, {"keep:high", 2}, {"other", 7}] do
+      assert Query.zadd(owned, score, member) == {:ok, "1"}
+    end
+
+    commands = [
+      zscan: [owned, [0]],
+      zscan: [owned, ["0", "mAtCh", "keep:*", "cOuNt", 100]]
+    ]
+
+    assert {:ok, [{:ok, ["0", all_entries]}, {:ok, ["0", matched_entries]}]} =
+             Query.pipe_results(Pipe.build_ordered(commands, set_sampling_and_scans: true))
+
+    assert Enum.sort(Enum.chunk_every(all_entries, 2)) == [
+             ["keep:high", "2"],
+             ["keep:low", "-9"],
+             ["other", "7"]
+           ]
+
+    assert Enum.sort(Enum.chunk_every(matched_entries, 2)) == [["keep:high", "2"], ["keep:low", "-9"]]
+  end
+
+  test "labels sampling and scan replies for a missing key and then a wrong type" do
+    owned = key("ordered-set-sampling-scans-reply")
+
+    commands = [
+      srandmember: owned,
+      sscan: [owned, [0]],
+      srandmember: [owned, -2],
+      zscan: [owned, ["0"]]
+    ]
+
+    vectors = Pipe.build_ordered(commands, set_sampling_and_scans: true)
+
+    assert Query.pipe_results(vectors) ==
+             {:ok, [{:ok, :undefined}, {:ok, ["0", []]}, {:ok, []}, {:ok, ["0", []]}]}
+
+    assert Query.set(owned, "not-a-set") == {:ok, "OK"}
+    assert Query.get(owned) == {:ok, "not-a-set"}
+    assert {:ok, [sample, set_scan, counted_sample, sorted_scan]} = Query.pipe_results(vectors)
+
+    for reply <- [sample, set_scan, counted_sample, sorted_scan] do
+      assert {:error, "WRONGTYPE " <> _message} = reply
+    end
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end
