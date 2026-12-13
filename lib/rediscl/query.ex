@@ -478,25 +478,41 @@ defmodule Rediscl.Query do
     do: query(Api.sunionstore(key, keys, opts), opts)
 
   @doc """
-  Adds one or more members to a sorted set, or updates its score, if it already exists.
+  Adds a member to a sorted set or updates its score. The default reply
+  counts only new members, not score updates.
+
+  ZADD requires both `jsonable: true` and `encode_key: true` to encode a map
+  key as JSON. For a map member, `jsonable: true` alone controls encoding.
+  Binary keys and members pass through unchanged.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 1, "value")
-      {:ok, "1"}
+
+  Starting with a missing key, the second call changes the score to 20:
+
+      key = %{"board" => 1}
+      member = %{"player" => 7}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.zadd(key, 10, member, opts) # => {:ok, "1"}
+      Rediscl.Query.zadd(key, 20, member, opts) # => {:ok, "0"}
   """
   def zadd(key, score, value, opts \\ []),
     do: query(Api.zadd(key, score, value, opts), opts)
 
   @doc """
-  Gets the number of members in a sorted set.
+  Returns the total number of members in a sorted set.
+
+  ZCARD requires both `jsonable: true` and `encode_key: true` to encode a map
+  key as JSON. Binary keys pass through unchanged.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 1, "value2")
-      {:ok, "1"}
-      iex> Rediscl.Query.zcard("key")
-      {:ok, "2"}
+
+  Starting with a missing key, two distinct members give a raw count of `"2"`:
+
+      key = %{"board" => 2}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.zadd(key, 20, "blue", opts) # => {:ok, "1"}
+      Rediscl.Query.zadd(key, 10, "red", opts)  # => {:ok, "1"}
+      Rediscl.Query.zcard(key, opts)            # => {:ok, "2"}
   """
   def zcard(key, opts \\ []),
     do: query(Api.zcard(key, opts), opts)
@@ -600,17 +616,24 @@ defmodule Rediscl.Query do
     do: query(Api.zlexcount(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by index.
+  Returns members of a sorted set by index, in ascending score order.
+  Indexes start at zero and include both endpoints. `-1` means the last member.
+  Members with equal scores are ordered by their bytes.
+
+  ZRANGE requires both `jsonable: true` and `encode_key: true` to encode a map
+  key as JSON. Binary keys pass through unchanged. By default, members are
+  returned as raw binaries. `:json_response` controls reply decoding, not key
+  encoding.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrange("key", 0, -1)
-      {:ok, ["a", "b", "c"]}
+
+  Starting with a missing key, `"red"` comes first because its score is lower:
+
+      key = %{"board" => 3}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.zadd(key, 20, "blue", opts) # => {:ok, "1"}
+      Rediscl.Query.zadd(key, 10, "red", opts)  # => {:ok, "1"}
+      Rediscl.Query.zrange(key, 0, -1, opts)    # => {:ok, ["red", "blue"]}
   """
   def zrange(key, min, max, opts \\ []),
     do: query(Api.zrange(key, min, max, opts), opts)
@@ -790,13 +813,22 @@ defmodule Rediscl.Query do
     do: query(Api.zrevrank(key, value, opts), opts)
 
   @doc """
-  Gets the score associated with the given member in a sorted set.
+  Returns the score of a member in a sorted set.
+
+  ZSCORE requires both `jsonable: true` and `encode_key: true` to encode a map
+  key as JSON. For a map member, `jsonable: true` alone controls encoding.
+  Binary keys and members pass through unchanged.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 4, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zscore("key", "a")
-      {:ok, "4"}
+
+  Starting with a missing key, use the same options for ZADD and ZSCORE.
+  The default reply gives the score as a binary:
+
+      key = %{"board" => 4}
+      member = %{"player" => 7}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.zadd(key, 20, member, opts) # => {:ok, "1"}
+      Rediscl.Query.zscore(key, member, opts)   # => {:ok, "20"}
   """
   def zscore(key, value, opts \\ []),
     do: query(Api.zscore(key, value, opts), opts)
