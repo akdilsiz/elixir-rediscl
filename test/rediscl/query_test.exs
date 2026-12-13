@@ -109,6 +109,7 @@ defmodule Rediscl.QueryTest do
     vectors = Pipe.build_ordered(incr: piped, get: piped)
 
     assert Query.incr(single, deadline: deadline) == {:error, :deadline_exceeded}
+    assert Query.pipe_results([], deadline: deadline) == {:ok, []}
     assert Query.pipe_results(vectors, deadline: deadline) == {:error, :deadline_exceeded}
     assert Query.get(single) == {:error, :undefined}
     assert Query.get(piped) == {:error, :undefined}
@@ -144,6 +145,37 @@ defmodule Rediscl.QueryTest do
 
     assert Query.pipe(Pipe.build_ordered(get: owned)) == {:ok, ["10"]}
     assert Query.get(owned) == {:ok, "10"}
+  end
+
+  test "a fresh deadline admits a single write readable through the legacy Worker API" do
+    owned = key("deadline:fresh-single")
+    deadline = System.monotonic_time(:millisecond) + 5_000
+
+    assert Query.incr(owned, deadline: deadline) == {:ok, "1"}
+    assert Work.query(["GET", owned]) == {:ok, "1"}
+  end
+
+  test "a Worker reconnects and dispatches a live deadline after its client closes normally" do
+    owned = key("deadline:reconnect")
+    assert Query.set(owned, "41") == {:ok, "OK"}
+    assert {:ok, worker} = Work.start_link([])
+
+    try do
+      assert %{conn: client} = :sys.get_state(worker)
+      monitor = Process.monitor(client)
+      assert :ok = :eredis.stop(client)
+      assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
+
+      deadline = System.monotonic_time(:millisecond) + 5_000
+      vectors = Pipe.build_ordered(incr: owned, get: owned)
+      call = %{command: :query_pipe, params: vectors, deadline: deadline}
+      assert GenServer.call(worker, call) == [{:ok, "42"}, {:ok, "42"}]
+      assert %{conn: replacement} = :sys.get_state(worker)
+      assert replacement != client and Process.alive?(replacement)
+      assert Query.get(owned) == {:ok, "42"}
+    after
+      if Process.alive?(worker), do: GenServer.stop(worker, :normal)
+    end
   end
 
   test "invalid dispatch deadline raises before a write" do
