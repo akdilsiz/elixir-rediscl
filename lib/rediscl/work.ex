@@ -29,17 +29,31 @@ defmodule Rediscl.Work do
   end
 
   @impl true
-  def handle_call(%{command: command, params: params}, _from, %{conn: conn} = state) do
+  def handle_call(%{command: command, params: params} = call, _from, state) do
+    deadline = Map.get(call, :deadline)
+
+    if remaining(deadline, @command_timeout) == 0 and deadline != nil do
+      {:reply, {:error, :deadline_exceeded}, state}
+    else
+      dispatch(command, params, state, deadline)
+    end
+  end
+
+  defp dispatch(command, params, %{conn: conn} = state, deadline) do
     case ensure(conn) do
       {:error, :no_connection} = error ->
         {:reply, error, state}
 
       client when is_pid(client) ->
-        # Never retry after dispatch: a lost reply does not rule out a write.
+        # Reconnecting may have consumed the remaining budget. Keep the new
+        # client even if this request expires. Never replay after handoff.
+        timeout = remaining(deadline, @command_timeout)
+
         reply =
           case command do
-            :query -> :eredis.q(client, params, @command_timeout)
-            :query_pipe -> :eredis.qp(client, params, @command_timeout)
+            _ when timeout == 0 and deadline != nil -> {:error, :deadline_exceeded}
+            :query -> :eredis.q(client, params, timeout)
+            :query_pipe -> :eredis.qp(client, params, timeout)
           end
 
         {:reply, reply, %{state | conn: client}}
@@ -95,12 +109,51 @@ defmodule Rediscl.Work do
     )
   end
 
+  defp remaining(nil, limit), do: limit
+
+  defp remaining(deadline, limit) when is_integer(deadline) do
+    max(0, min(deadline - System.monotonic_time(:millisecond), limit))
+  end
+
+  defp perform(call, nil), do: perform(call)
+
+  defp perform(call, deadline) when is_integer(deadline) do
+    case remaining(deadline, @checkout_timeout) do
+      0 -> {:error, :deadline_exceeded}
+      wait -> :poolboy.transaction(Rediscl, &call_before(&1, call, deadline), wait)
+    end
+  end
+
+  defp perform(_call, _deadline) do
+    raise ArgumentError, "deadline must be an absolute monotonic timestamp in milliseconds"
+  end
+
+  defp call_before(worker, call, deadline) do
+    # A shorter worker timeout also limits how long a message can sit queued.
+    now = System.monotonic_time(:millisecond)
+    wait = min(deadline - now, @command_timeout)
+
+    if wait > 0 do
+      GenServer.call(worker, Map.put(call, :deadline, now + wait), wait)
+    else
+      {:error, :deadline_exceeded}
+    end
+  end
+
   def query(args) do
     __MODULE__.perform(%{command: :query, params: args})
   end
 
+  def query(args, deadline) do
+    perform(%{command: :query, params: args}, deadline)
+  end
+
   def query_pipe(args) do
     __MODULE__.perform(%{command: :query_pipe, params: args})
+  end
+
+  def query_pipe(args, deadline) do
+    perform(%{command: :query_pipe, params: args}, deadline)
   end
 
   defp build_conn do

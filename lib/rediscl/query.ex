@@ -1,6 +1,21 @@
 defmodule Rediscl.Query do
   @moduledoc """
-    Minimal redis command
+  Commands for standalone Redis and Valkey servers.
+
+  ## Optional dispatch deadline
+
+  Single commands that accept options and `pipe_results/2` accept `:deadline`,
+  an absolute timestamp in this VM's monotonic milliseconds. For example:
+
+      deadline = System.monotonic_time(:millisecond) + 250
+      Rediscl.Query.incr("visits", deadline: deadline)
+
+  Checkout and worker waits are capped by the remaining budget. The worker
+  checks it again before handing commands to the driver. An observed expiry
+  before dispatch returns `{:error, :deadline_exceeded}` (`get!` raises).
+  Existing call timeouts still exit. A timeout is not proof of cancellation:
+  after driver handoff a write may have taken effect. No command is retried.
+  Without `:deadline` the existing timeouts and result shapes are unchanged.
   """
 
   import Rediscl.Query.Util, only: [decode_json_result: 2, to_any: 2]
@@ -599,6 +614,17 @@ defmodule Rediscl.Query do
   def pipe_results(queries) when is_list(queries),
     do: Result.from_driver(Work.query_pipe(queries))
 
+  @doc """
+  Runs a tagged pipeline with a shared dispatch deadline, not one per command.
+  See the module documentation for `:deadline`. An empty pipeline does no work.
+  """
+  @spec pipe_results([list()], keyword()) :: {:ok, [Result.reply()]} | {:error, term()}
+  def pipe_results([], _opts), do: {:ok, []}
+
+  def pipe_results(queries, opts) when is_list(queries) do
+    Result.from_driver(Work.query_pipe(queries, Keyword.get(opts, :deadline)))
+  end
+
   # @doc false
   # defp query(method, key, values) when is_list(values),
   #   do: Work.query([method, key] ++ values) |> parse_response
@@ -622,12 +648,12 @@ defmodule Rediscl.Query do
   @doc false
   @spec query(List.t(), Keyword.t()) :: {:ok, any}
   defp query(command, opts \\ []) when is_list(command),
-    do: parse_response(Work.query(command), opts)
+    do: parse_response(Work.query(command, Keyword.get(opts, :deadline)), opts)
 
   @doc false
   @spec query!(List.t(), Keyword.t()) :: {:ok, any}
   defp query!(command, opts \\ []) when is_list(command) do
-    case parse_response(Work.query(command), opts) do
+    case query(command, opts) do
       {:ok, response} ->
         response
 

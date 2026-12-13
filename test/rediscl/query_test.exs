@@ -3,6 +3,7 @@ defmodule Rediscl.QueryTest do
   doctest Rediscl
 
   alias Jason.DecodeError
+  alias Rediscl.Error.InvalidResponseError
   alias Rediscl.Query
   alias Rediscl.Query.Pipe
   alias Rediscl.Query.Pipe.Result
@@ -99,6 +100,92 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "OK"} = Query.set(owned, value)
     assert {:error, "WRONGTYPE " <> _message} = Query.lrange(owned, 0, -1)
     assert {:ok, ^value} = Query.get(owned)
+  end
+
+  test "past dispatch deadlines leave owned keys untouched" do
+    single = key("deadline:single")
+    piped = key("deadline:piped")
+    deadline = System.monotonic_time(:millisecond) - 1
+    vectors = Pipe.build_ordered(incr: piped, get: piped)
+
+    assert Query.incr(single, deadline: deadline) == {:error, :deadline_exceeded}
+    assert Query.pipe_results([], deadline: deadline) == {:ok, []}
+    assert Query.pipe_results(vectors, deadline: deadline) == {:error, :deadline_exceeded}
+    assert Query.get(single) == {:error, :undefined}
+    assert Query.get(piped) == {:error, :undefined}
+
+    error = assert_raise InvalidResponseError, fn -> Query.get!(single, deadline: deadline) end
+    assert error.message == :deadline_exceeded
+  end
+
+  test "worker rejects an expired message before inspecting its connection" do
+    state = %{conn: self()}
+    deadline = System.monotonic_time(:millisecond) - 1
+    vector = ["INCR", "rediscl:deadline:callback"]
+
+    for {command, params} <- [query: vector, query_pipe: [vector]] do
+      call = %{command: command, params: params, deadline: deadline}
+
+      assert Work.handle_call(call, {self(), make_ref()}, state) ==
+               {:reply, {:error, :deadline_exceeded}, state}
+    end
+  end
+
+  test "a fresh deadline admits a tagged pipeline and nil preserves the legacy paths" do
+    owned = key("deadline:fresh")
+    assert Query.set(owned, "9", deadline: nil) == {:ok, "OK"}
+    assert Query.get!(owned, deadline: nil) == "9"
+    vectors = Pipe.build_ordered(incr: owned, get: owned)
+    deadline = System.monotonic_time(:millisecond) + 5_000
+
+    assert Query.pipe_results(vectors, deadline: deadline) == {:ok, [{:ok, "10"}, {:ok, "10"}]}
+
+    assert Query.pipe_results(Pipe.build_ordered(get: owned), deadline: nil) ==
+             {:ok, [{:ok, "10"}]}
+
+    assert Query.pipe(Pipe.build_ordered(get: owned)) == {:ok, ["10"]}
+    assert Query.get(owned) == {:ok, "10"}
+  end
+
+  test "a fresh deadline admits a single write readable through the legacy Worker API" do
+    owned = key("deadline:fresh-single")
+    deadline = System.monotonic_time(:millisecond) + 5_000
+
+    assert Query.incr(owned, deadline: deadline) == {:ok, "1"}
+    assert Work.query(["GET", owned]) == {:ok, "1"}
+  end
+
+  test "a Worker reconnects and dispatches a live deadline after its client closes normally" do
+    owned = key("deadline:reconnect")
+    assert Query.set(owned, "41") == {:ok, "OK"}
+    assert {:ok, worker} = Work.start_link([])
+
+    try do
+      assert %{conn: client} = :sys.get_state(worker)
+      monitor = Process.monitor(client)
+      assert :ok = :eredis.stop(client)
+      assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
+
+      deadline = System.monotonic_time(:millisecond) + 5_000
+      vectors = Pipe.build_ordered(incr: owned, get: owned)
+      call = %{command: :query_pipe, params: vectors, deadline: deadline}
+      assert GenServer.call(worker, call) == [{:ok, "42"}, {:ok, "42"}]
+      assert %{conn: replacement} = :sys.get_state(worker)
+      assert replacement != client and Process.alive?(replacement)
+      assert Query.get(owned) == {:ok, "42"}
+    after
+      if Process.alive?(worker), do: GenServer.stop(worker, :normal)
+    end
+  end
+
+  test "invalid dispatch deadline raises before a write" do
+    owned = key("deadline:invalid")
+    vectors = Pipe.build_ordered(incr: owned)
+    message = "deadline must be an absolute monotonic timestamp in milliseconds"
+
+    assert_raise ArgumentError, message, fn -> Query.incr(owned, deadline: :soon) end
+    assert_raise ArgumentError, message, fn -> Query.pipe_results(vectors, deadline: 2.5) end
+    assert Query.get(owned) == {:error, :undefined}
   end
 
   test "pipe_results/1 returns an empty reply list for no commands" do
