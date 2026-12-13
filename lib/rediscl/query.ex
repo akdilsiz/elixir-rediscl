@@ -25,6 +25,52 @@ defmodule Rediscl.Query do
   alias Rediscl.Work
 
   @doc """
+  Runs a prebuilt command without joining the pool's FIFO queue when full.
+  Returns `{:error, :busy}` on saturation. Checkout and overflow worker startup
+  may take time. No retries are made; timeout exits propagate unchanged.
+  `:deadline` is an absolute `System.monotonic_time(:millisecond)` timestamp.
+  Only vector shape is validated; arguments are not JSON encoded.
+  """
+  @spec try_command(nonempty_list(term()), keyword()) :: {:ok, term()} | {:error, term()}
+  def try_command(vector, opts \\ [])
+
+  def try_command([name | _] = vector, opts)
+      when is_binary(name) and byte_size(name) > 0 and length(vector) > 0 do
+    parse_response(Work.try_perform(:query, vector, Keyword.get(opts, :deadline)), opts)
+  end
+
+  def try_command(_, _),
+    do: raise(ArgumentError, "expected a proper list starting with a non-empty binary")
+
+  @doc """
+  Runs prebuilt command vectors without joining the pool's FIFO queue when full.
+  Returns `{:error, :busy}` on saturation and `{:ok, []}` for an empty pipeline.
+  Checkout and overflow worker startup may take time. No retries are made;
+  timeout exits propagate unchanged. Replies keep their order and error tags.
+  `:deadline` is an absolute `System.monotonic_time(:millisecond)` timestamp.
+  Only vector shapes are validated; arguments are not JSON encoded.
+  """
+  @spec try_pipe_results([nonempty_list(term())], keyword()) ::
+          {:ok, [Result.reply()]} | {:error, term()}
+  def try_pipe_results(vectors, opts \\ [])
+  def try_pipe_results([], _opts), do: {:ok, []}
+
+  def try_pipe_results(vectors, opts) when length(vectors) > 0 do
+    Enum.each(vectors, fn
+      [name | _] = vector when is_binary(name) and byte_size(name) > 0 and length(vector) > 0 ->
+        :ok
+
+      _ ->
+        raise ArgumentError, "expected a proper list starting with a non-empty binary"
+    end)
+
+    Result.from_driver(Work.try_perform(:query_pipe, vectors, Keyword.get(opts, :deadline)))
+  end
+
+  def try_pipe_results(_, _),
+    do: raise(ArgumentError, "expected a proper list of command vectors")
+
+  @doc """
     Run a command with key
   """
   def command(command, key, opts \\ []),

@@ -9,6 +9,106 @@ defmodule RedisclTest do
   alias Rediscl.Connection
   alias Rediscl.Work
 
+  test "nonblocking queries respect pool capacity and deadlines" do
+    child = ~S"""
+    import ExUnit.Assertions
+    alias Rediscl.Query
+
+    defmodule PoolProbe do
+      use GenServer
+
+      def start_link([observer]), do: GenServer.start_link(__MODULE__, observer)
+      def init(observer), do: {:ok, observer}
+
+      def handle_call(:barrier, _from, observer), do: {:reply, :ok, observer}
+
+      def handle_call(%{command: command, params: params}, _from, observer) do
+        send(observer, {:worker_call, self(), command, params})
+        {:reply, {:ok, "PONG"}, observer}
+      end
+    end
+
+    # An empty pipeline succeeds even before there is a pool to check out from.
+    assert Query.try_pipe_results([]) == {:ok, []}
+
+    {:ok, _pool} =
+      :poolboy.start_link(
+        [name: {:local, Rediscl}, worker_module: PoolProbe, size: 1, max_overflow: 1],
+        [self()]
+      )
+
+    base = :poolboy.checkout(Rediscl, false, 1_000)
+    assert is_pid(base)
+
+    try do
+      assert Query.try_command(["PING"]) == {:ok, "PONG"}
+      assert_receive {:worker_call, ping_worker, :query, ["PING"]}, 0
+      assert is_pid(ping_worker) and ping_worker != base
+
+      overflow = :poolboy.checkout(Rediscl, false, 1_000)
+      assert is_pid(overflow) and overflow != base
+
+      try do
+        command = ["INCR", "owned"]
+        assert Query.try_command(command) == {:error, :busy}
+        assert Query.try_pipe_results([command]) == {:error, :busy}
+
+        expired = System.monotonic_time(:millisecond) - 1
+        assert Query.try_command(command, deadline: expired) == {:error, :deadline_exceeded}
+        assert Query.try_pipe_results([command], deadline: expired) == {:error, :deadline_exceeded}
+        assert Query.try_pipe_results([]) == {:ok, []}
+
+        assert GenServer.call(base, :barrier) == :ok
+        assert GenServer.call(overflow, :barrier) == :ok
+        refute_receive {:worker_call, _, _, _}, 0
+      after
+        :poolboy.checkin(Rediscl, overflow)
+      end
+    after
+      :poolboy.checkin(Rediscl, base)
+    end
+
+    assert Query.try_command(["PING"]) == {:ok, "PONG"}
+    assert_receive {:worker_call, ^base, :query, ["PING"]}, 0
+    """
+
+    ebin_args =
+      Enum.flat_map([Rediscl, :poolboy], fn module ->
+        path = :code.where_is_file(String.to_charlist("#{module}.beam"))
+        ["-pa", path |> List.to_string() |> Path.dirname()]
+      end)
+
+    {output, status} =
+      System.cmd(
+        "elixir",
+        ["--erl", "+S 2:2 +SDcpu 1 +SDio 1"] ++ ebin_args ++ ["-e", child],
+        env: Enum.map(~w(ELIXIR_ERL_OPTIONS ERL_AFLAGS ERL_FLAGS ERL_LIBS ERL_ZFLAGS), &{&1, nil}),
+        cd: System.tmp_dir!(),
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, output
+  end
+
+  test "query APIs preserve read-only replies and pipeline order" do
+    alias Rediscl.Query
+
+    pipeline = [["PING"], ["ECHO", "second"], ["PING"]]
+    expected = {:ok, [ok: "PONG", ok: "second", ok: "PONG"]}
+
+    assert Query.try_command(["PING"]) == {:ok, "PONG"}
+    assert Query.try_pipe_results(pipeline) == expected
+
+    for deadline <- [nil, System.monotonic_time(:millisecond) + 5_000] do
+      assert Query.try_command(["PING"], deadline: deadline) == {:ok, "PONG"}
+      assert Query.try_pipe_results(pipeline, deadline: deadline) == expected
+    end
+
+    assert_raise ArgumentError, fn -> Query.try_command(["PING"], deadline: :invalid) end
+    assert_raise ArgumentError, fn -> Query.try_pipe_results(pipeline, deadline: :invalid) end
+    assert Query.command("PING") == {:ok, "PONG"}
+  end
+
   defp isolated_deadline, do: [deadline: System.monotonic_time(:millisecond) + 5_000]
 
   defp start_isolated_supervisor do
