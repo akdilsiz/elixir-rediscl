@@ -173,6 +173,48 @@ defmodule Rediscl.Query.ApiTest do
     assert ["SCARD", "key:1"] == Api.scard("key:1")
   end
 
+  test "set command vectors leave map keys raw without jsonable" do
+    key = %{"id" => 1}
+    members = ["alpha", "beta"]
+
+    for opts <- [[], [encode_key: true]] do
+      assert Api.sadd(key, members, opts) == ["SADD", key, "alpha", "beta"]
+      assert Api.smembers(key, opts) == ["SMEMBERS", key]
+      assert Api.scard(key, opts) == ["SCARD", key]
+    end
+  end
+
+  test "jsonable encodes map keys for SMEMBERS and SCARD without encode_key" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+    members = ["alpha", "beta"]
+
+    for opts <- [[jsonable: true], [jsonable: true, encode_key: false]] do
+      assert Api.sadd(key, members, opts) == ["SADD", key, "alpha", "beta"]
+      assert Api.smembers(key, opts) == ["SMEMBERS", json_key]
+      assert Api.scard(key, opts) == ["SCARD", json_key]
+    end
+  end
+
+  test "both JSON key options encode map keys for SADD, SMEMBERS and SCARD" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.sadd(key, ["alpha", "beta"], opts) == ["SADD", json_key, "alpha", "beta"]
+    assert Api.smembers(key, opts) == ["SMEMBERS", json_key]
+    assert Api.scard(key, opts) == ["SCARD", json_key]
+  end
+
+  test "set command vectors preserve raw binary key bytes with both JSON key options" do
+    key = <<255, 0, 128>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.sadd(key, ["alpha", "beta"], opts) == ["SADD", key, "alpha", "beta"]
+    assert Api.smembers(key, opts) == ["SMEMBERS", key]
+    assert Api.scard(key, opts) == ["SCARD", key]
+  end
+
   test "sdiff/1" do
     assert ["SDIFF", "key:1", "key:2"] == Api.sdiff(["key:1", "key:2"])
   end

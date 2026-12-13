@@ -1454,6 +1454,39 @@ defmodule Rediscl.QueryTest do
              Query.scard(key(%{key: :scard}), [{:jsonable, true}])
   end
 
+  test "SADD, SMEMBERS and SCARD address the same map key as its JSON binary" do
+    owned = key(%{})
+    json_key = Jason.encode!(owned)
+    opts = [jsonable: true, encode_key: true]
+    members = ["map-alpha", "map-beta"]
+
+    assert Query.sadd(owned, members, opts) == {:ok, "2"}
+
+    for read_opts <- [[jsonable: true], [jsonable: true, encode_key: false], opts] do
+      assert {:ok, actual} = Query.smembers(owned, read_opts)
+      assert Enum.sort(actual) == members
+      assert Query.scard(owned, read_opts) == {:ok, "2"}
+    end
+
+    assert {:ok, actual} = Query.smembers(json_key)
+    assert Enum.sort(actual) == members
+    assert Query.scard(json_key) == {:ok, "2"}
+  end
+
+  test "SADD, SMEMBERS and SCARD preserve the raw binary key with both JSON key options" do
+    owned = key("set-json-contract:raw:" <> <<255, 0, 128>>)
+    opts = [jsonable: true, encode_key: true]
+    members = ["raw-alpha", "raw-beta", "raw-gamma"]
+
+    assert Query.sadd(owned, members, opts) == {:ok, "3"}
+
+    for read_opts <- [opts, []] do
+      assert {:ok, actual} = Query.smembers(owned, read_opts)
+      assert Enum.sort(actual) == members
+      assert Query.scard(owned, read_opts) == {:ok, "3"}
+    end
+  end
+
   test "direct set operations preserve input sets, SDIFF order and repeated keys" do
     a = key("set-operations:a")
     b = key("set-operations:b")
