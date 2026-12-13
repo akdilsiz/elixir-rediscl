@@ -161,6 +161,52 @@ defmodule Rediscl.Query.ApiTest do
              Api.lrange(%{key: 1}, 0, "-1", [{:jsonable, true}, {:encode_key, true}])
   end
 
+  test "list command vectors encode map keys only with both JSON options" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+
+    for {opts, expected_key} <- [
+          {[], key},
+          {[encode_key: true], key},
+          {[jsonable: true], key},
+          {[jsonable: true, encode_key: false], key},
+          {[jsonable: true, encode_key: true], json_key}
+        ] do
+      assert Api.lpush(key, ["value"], opts) == ["LPUSH", expected_key, "value"]
+      assert Api.rpush(key, ["value"], opts) == ["RPUSH", expected_key, "value"]
+      assert Api.lrange(key, 1, -2, opts) == ["LRANGE", expected_key, 1, -2]
+    end
+  end
+
+  test "list push vectors encode map elements independently of encode_key" do
+    key = "list:elements"
+    item = %{"item" => "alpha"}
+    json_item = ~s({"item":"alpha"})
+    raw_item = <<128, 0, 254>>
+
+    for {opts, expected_item} <- [
+          {[], item},
+          {[encode_key: true], item},
+          {[jsonable: true], json_item},
+          {[jsonable: true, encode_key: false], json_item},
+          {[jsonable: true, encode_key: true], json_item}
+        ] do
+      items = [item, raw_item, item]
+      assert Api.lpush(key, items, opts) == ["LPUSH", key, expected_item, raw_item, expected_item]
+      assert Api.rpush(key, items, opts) == ["RPUSH", key, expected_item, raw_item, expected_item]
+    end
+  end
+
+  test "list command vectors preserve raw binary key and element bytes with both JSON options" do
+    key = <<255, 0, 128>>
+    item = <<128, 0, 254>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.lpush(key, [item], opts) == ["LPUSH", key, item]
+    assert Api.rpush(key, [item], opts) == ["RPUSH", key, item]
+    assert Api.lrange(key, 0, -1, opts) == ["LRANGE", key, 0, -1]
+  end
+
   test "lrem/3" do
     assert ["LREM", "key:1", 1, "1"] == Api.lrem("key:1", 1, "1")
   end

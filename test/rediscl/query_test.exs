@@ -102,6 +102,54 @@ defmodule Rediscl.QueryTest do
     assert {:ok, ^value} = Query.get(owned)
   end
 
+  test "list commands share the physical JSON key and return ordered raw element bytes" do
+    owned = key(%{"list" => "json-key-contract"})
+    physical = Jason.encode!(owned)
+    opts = [jsonable: true, encode_key: true]
+    alpha = %{"item" => "alpha"}
+    beta = %{"item" => "beta"}
+    json_alpha = ~s({"item":"alpha"})
+    json_beta = ~s({"item":"beta"})
+    raw = <<128, 0, 254>>
+
+    assert Query.lpush(owned, [alpha, raw, alpha, beta], opts) == {:ok, "4"}
+    assert Query.lrange(physical, 0, -1) == {:ok, [json_beta, json_alpha, raw, json_alpha]}
+
+    assert Query.rpush(owned, [raw, beta, raw], opts) == {:ok, "7"}
+    expected = [json_beta, json_alpha, raw, json_alpha, raw, json_beta, raw]
+    assert Query.lrange(owned, 0, -1, opts) == {:ok, expected}
+    assert Query.lrange(owned, 1, -2, opts) == {:ok, [json_alpha, raw, json_alpha, raw, json_beta]}
+    assert Query.lrange(physical, 0, -1) == {:ok, expected}
+    assert Query.lrange(physical, 3, 5) == {:ok, [json_alpha, raw, json_beta]}
+  end
+
+  test "list commands preserve raw binary key and element bytes across JSON options" do
+    alpha = <<128, 0, 254>>
+    beta = <<253, 0, 129>>
+    gamma = <<0, 255>>
+
+    for {opts, index} <-
+          Enum.with_index([
+            [],
+            [encode_key: true],
+            [jsonable: true],
+            [jsonable: true, encode_key: false],
+            [jsonable: true, encode_key: true]
+          ]) do
+      owned = key(<<255, 0, 128, index>>)
+
+      assert Query.lpush(owned, [alpha, beta, alpha, gamma], opts) == {:ok, "4"}
+      assert Query.lrange(owned, 0, -1) == {:ok, [gamma, alpha, beta, alpha]}
+
+      assert Query.rpush(owned, [beta, gamma, beta], opts) == {:ok, "7"}
+      expected = [gamma, alpha, beta, alpha, beta, gamma, beta]
+      assert Query.lrange(owned, 0, -1, opts) == {:ok, expected}
+      assert Query.lrange(owned, 1, -2, opts) == {:ok, [alpha, beta, alpha, beta, gamma]}
+      assert Query.lrange(owned, 0, -1) == {:ok, expected}
+      assert Query.lrange(owned, 3, 5) == {:ok, [alpha, beta, gamma]}
+    end
+  end
+
   test "past dispatch deadlines leave owned keys untouched" do
     single = key("deadline:single")
     piped = key("deadline:piped")

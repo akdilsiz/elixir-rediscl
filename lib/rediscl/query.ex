@@ -236,19 +236,72 @@ defmodule Rediscl.Query do
   def del(keys, opts \\ []), do: query(Api.del(keys, opts), opts)
 
   @doc """
-    Left push for list with key and values
+  Prepends values one at a time, so they appear in reverse order. LPUSH
+  keeps duplicates and returns the new total length.
+
+  A map key requires both `jsonable: true` and `encode_key: true`. For map
+  elements, `jsonable: true` alone enables JSON encoding. Binary keys and
+  elements pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key, the last value pushed becomes the first item:
+
+      key = %{"list" => 1}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.lpush(key, "blue", opts)          # => {:ok, "1"}
+      Rediscl.Query.lpush(key, ["blue", "red"], opts) # => {:ok, "3"}
+      Rediscl.Query.lrange(key, 0, -1, opts)
+      # => {:ok, ["red", "blue", "blue"]}
   """
   def lpush(key, value, opts \\ []),
     do: query(Api.lpush(key, List.flatten([value]), opts), opts)
 
   @doc """
-   Right push for list with key and values
+  Appends values in the order given. RPUSH keeps duplicates and returns
+  the new total length.
+
+  A map key requires both `jsonable: true` and `encode_key: true`. For map
+  elements, `jsonable: true` alone enables JSON encoding. Binary keys and
+  elements pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key, the last value pushed becomes the last item:
+
+      key = %{"list" => 2}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.rpush(key, "blue", opts)          # => {:ok, "1"}
+      Rediscl.Query.rpush(key, ["blue", "red"], opts) # => {:ok, "3"}
+      Rediscl.Query.lrange(key, 0, -1, opts)
+      # => {:ok, ["blue", "blue", "red"]}
   """
   def rpush(key, value, opts \\ []),
     do: query(Api.rpush(key, List.flatten([value]), opts), opts)
 
   @doc """
-    Get for list with given key and start indx and stop index
+  Returns list elements from `start` through `stop`, inclusive. Indexes
+  start at zero, and `-1` refers to the last element.
+
+  A map key requires both `jsonable: true` and `encode_key: true`. Binary
+  keys pass through unchanged. LRANGE returns raw binaries by default.
+  `json_response: true` decodes each element as JSON, so every element in
+  the range must be valid JSON.
+
+  ## Examples
+
+  Starting with a missing key, read the same range before and after enabling
+  reply decoding:
+
+      key = %{"list" => 3}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.rpush(key, [%{"id" => 1}, "2"], opts) # => {:ok, "2"}
+      Rediscl.Query.lrange(key, 0, -1, opts)
+      # => {:ok, [~s({"id":1}), "2"]}
+
+      decoded_opts = Keyword.put(opts, :json_response, true)
+      Rediscl.Query.lrange(key, 0, -1, decoded_opts)
+      # => {:ok, [%{"id" => 1}, 2]}
   """
   def lrange(key, start, stop, opts \\ []),
     do: query(Api.lrange(key, start, stop, opts), opts)
