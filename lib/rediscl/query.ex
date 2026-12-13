@@ -307,13 +307,50 @@ defmodule Rediscl.Query do
     do: query(Api.lrange(key, start, stop, opts), opts)
 
   @doc """
-    Set from list with given key and index and value
+  Replaces the element at `index`. Indexes start at zero, and `-1` selects
+  the last element. An out-of-range index returns an error.
+
+  A map key requires both `jsonable: true` and `encode_key: true`. For a map
+  element, `jsonable: true` alone enables JSON encoding. Binary keys and
+  elements pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key, replace the last element:
+
+      key = %{"list" => 4}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.rpush(key, ["blue", "red"], opts) # => {:ok, "2"}
+      Rediscl.Query.lset(key, -1, %{"id" => 1}, opts) # => {:ok, "OK"}
+      Rediscl.Query.lrange(key, 0, -1, opts)
+      # => {:ok, ["blue", ~s({"id":1})]}
+      Rediscl.Query.lset(key, 2, "green", opts)
+      # => {:error, "index out of range"}
   """
   def lset(key, index, value, opts \\ []),
     do: query(Api.lset(key, index, value, opts), opts)
 
   @doc """
-    Remove from list element with given key and element count
+  Removes elements that match `value` byte for byte. A positive `count`
+  removes up to `count` matches from the head, a negative one removes up to
+  `abs(count)` from the tail, and zero removes all matches. By default, the
+  reply contains the number removed as a binary.
+
+  A map key requires both `jsonable: true` and `encode_key: true`. For a map
+  element, `jsonable: true` alone enables JSON encoding. Binary keys and
+  elements pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key, remove only the last matching element:
+
+      key = %{"list" => 5}
+      opts = [jsonable: true, encode_key: true]
+      item = %{"id" => 2}
+      Rediscl.Query.rpush(key, [item, "blue", item, "red"], opts) # => {:ok, "4"}
+      Rediscl.Query.lrem(key, -1, item, opts) # => {:ok, "1"}
+      Rediscl.Query.lrange(key, 0, -1, opts)
+      # => {:ok, [~s({"id":2}), "blue", "red"]}
   """
   def lrem(key, count, value, opts \\ []),
     do: query(Api.lrem(key, count, value, opts), opts)

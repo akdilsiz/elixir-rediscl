@@ -150,6 +150,62 @@ defmodule Rediscl.QueryTest do
     end
   end
 
+  test "lset replaces a negative index on the JSON key and leaves the list intact on error" do
+    owned = key(%{"list" => "lset-json-contract"})
+    physical = Jason.encode!(owned)
+    opts = [jsonable: true, encode_key: true]
+    raw = <<128, 0, 254>>
+
+    assert Query.rpush(physical, ["head", "old", raw]) == {:ok, "3"}
+    assert Query.lset(owned, -2, %{"item" => "new"}, opts) == {:ok, "OK"}
+
+    expected = ["head", ~s({"item":"new"}), raw]
+    assert Query.lrange(physical, 0, -1) == {:ok, expected}
+
+    for index <- [-4, 3] do
+      assert Query.lset(owned, index, %{"item" => "rejected"}, opts) ==
+               {:error, "index out of range"}
+
+      assert Query.lrange(physical, 0, -1) == {:ok, expected}
+    end
+  end
+
+  test "lrem removes JSON elements from the head, tail or all positions by count" do
+    owned = key(%{"list" => "lrem-json-contract"})
+    physical = Jason.encode!(owned)
+    opts = [jsonable: true, encode_key: true]
+    item = %{"item" => "match"}
+    json_item = ~s({"item":"match"})
+    raw = <<128, 0, 254>>
+    initial = [json_item, "a", json_item, "b", json_item, raw, json_item, json_item, "d"]
+
+    assert Query.rpush(physical, initial) == {:ok, "9"}
+    assert Query.lrem(owned, 1, item, opts) == {:ok, "1"}
+
+    assert Query.lrange(physical, 0, -1) ==
+             {:ok, ["a", json_item, "b", json_item, raw, json_item, json_item, "d"]}
+
+    assert Query.lrem(owned, -2, item, opts) == {:ok, "2"}
+    assert Query.lrange(physical, 0, -1) == {:ok, ["a", json_item, "b", json_item, raw, "d"]}
+
+    assert Query.lrem(owned, 0, item, opts) == {:ok, "2"}
+    assert Query.lrange(physical, 0, -1) == {:ok, ["a", "b", raw, "d"]}
+  end
+
+  test "lset and lrem preserve binary keys and exact element bytes with JSON options" do
+    owned = key(<<255, 0, 128>>)
+    item = <<128, 0, 254>>
+    other = <<128, 0, 255>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Query.rpush(owned, [item, other, "old", "tail"]) == {:ok, "4"}
+    assert Query.lset(owned, -2, item, opts) == {:ok, "OK"}
+    assert Query.lrange(owned, 0, -1) == {:ok, [item, other, item, "tail"]}
+
+    assert Query.lrem(owned, 0, item, opts) == {:ok, "2"}
+    assert Query.lrange(owned, 0, -1) == {:ok, [other, "tail"]}
+  end
+
   test "past dispatch deadlines leave owned keys untouched" do
     single = key("deadline:single")
     piped = key("deadline:piped")
