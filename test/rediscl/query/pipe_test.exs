@@ -331,6 +331,93 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "builds score and lex ranges with raw keys, unchanged bounds and repeats" do
+    key = <<255, 0, 128>>
+
+    commands = [
+      zrangebyscore: [key, -9, "(-2"],
+      zrevrangebylex: [key, "[d", "(b"],
+      zrevrangebyscore: [key, "+inf", -9],
+      zrangebylex: [key, "-", "[c"],
+      zrangebyscore: [key, -9, "(-2"]
+    ]
+
+    assert build_ordered(commands, sorted_set_by_score_lex: true) == [
+             ["ZRANGEBYSCORE", key, -9, "(-2"],
+             ["ZREVRANGEBYLEX", key, "[d", "(b"],
+             ["ZREVRANGEBYSCORE", key, "+inf", -9],
+             ["ZRANGEBYLEX", key, "-", "[c"],
+             ["ZRANGEBYSCORE", key, -9, "(-2"]
+           ]
+  end
+
+  test "score and lex range opt-in is independent of the older read options" do
+    range = {:zrangebyscore, ["k", -9, -2]}
+    old_commands = [zcard: "k", smembers: "k", zscore: ["k", "a"], zrange: ["k", 0, -1]]
+    old_opts = [cardinality: true, set_reads: true, sorted_set_reads: true, sorted_set_ranges: true]
+    opts = [{:sorted_set_by_score_lex, true} | old_opts]
+
+    expected = [
+      ["ZRANGEBYSCORE", "k", -9, -2],
+      ["ZCARD", "k"],
+      ["SMEMBERS", "k"],
+      ["ZSCORE", "k", "a"],
+      ["ZRANGE", "k", 0, -1]
+    ]
+
+    for flags <- [opts, Enum.reverse(opts)] do
+      assert build_ordered([range | old_commands], flags) == expected
+    end
+
+    for command <- old_commands do
+      assert_raise FunctionClauseError, fn ->
+        build_ordered([command], sorted_set_by_score_lex: true)
+      end
+    end
+
+    for command <- [
+          zrangebyscore: ["k", -9, -2],
+          zrevrangebyscore: ["k", -2, -9],
+          zrangebylex: ["k", "-", "+"],
+          zrevrangebylex: ["k", "+", "-"]
+        ] do
+      assert_raise FunctionClauseError, fn -> build([command]) end
+      assert_raise FunctionClauseError, fn -> build_ordered([command]) end
+
+      for flags <- [[], [sorted_set_by_score_lex: false], old_opts] do
+        assert_raise FunctionClauseError, fn -> build_ordered([command], flags) end
+      end
+    end
+  end
+
+  test "rejects malformed score and lex range arguments and invalid options" do
+    for command <- [
+          zrangebyscore: [:k, -9, -2],
+          zrangebyscore: ["k", -9.0, -2],
+          zrevrangebyscore: ["k", -2, :min],
+          zrevrangebyscore: ["k", -2],
+          zrangebylex: ["k", 1, "+"],
+          zrangebylex: ["k", "-", "+", "extra"],
+          zrevrangebylex: ["k", "+", 1]
+        ] do
+      assert_raise ArgumentError, fn ->
+        build_ordered([command], sorted_set_by_score_lex: true)
+      end
+    end
+
+    commands = [zrangebyscore: ["k", -9, -2]]
+
+    for opts <- [
+          [sorted_set_by_score_lex: :yes],
+          [sorted_set_by_score_lex: true, sorted_set_by_score_lex: false],
+          [sorted_set_by_score_lex: true, sorted_set_ranges: :yes],
+          [sorted_set_by_score_lex: true, unknown: true],
+          %{sorted_set_by_score_lex: true}
+        ] do
+      assert_raise ArgumentError, fn -> build_ordered(commands, opts) end
+    end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
