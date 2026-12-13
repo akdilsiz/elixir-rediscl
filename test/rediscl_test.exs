@@ -135,6 +135,52 @@ defmodule RedisclTest do
     end
   end
 
+  test "an expired open stops without starting a driver" do
+    state = isolated_callback_state(nil, :new, nil, -1)
+    tag = make_ref()
+    from = {self(), tag}
+
+    assert {:stop, :normal, %{driver: nil}} =
+             Connection.Owner.handle_call({state.token, :open}, from, state)
+
+    assert_receive {^tag, {:error, :deadline_exceeded}}, 1_000
+  end
+
+  test "a dead ready driver closes both dispatch and a pending reply" do
+    {driver, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^driver, :normal}, 1_000
+
+    state = isolated_callback_state(driver, :ready, nil, 60_000)
+    dispatch_tag = make_ref()
+    dispatch_from = {self(), dispatch_tag}
+
+    assert {:noreply, %{op: :closing, from: nil}} =
+             Connection.Owner.handle_call({state.token, :client_id}, dispatch_from, state)
+
+    assert_receive {^dispatch_tag, {:error, :closed}}, 1_000
+
+    reply_tag = make_ref()
+    pending = %{state | op: :client_id, from: {self(), reply_tag}}
+
+    assert {:noreply, %{op: :closing, from: nil}} =
+             Connection.Owner.handle_info({:response, {:ok, "42"}}, pending)
+
+    assert_receive {^reply_tag, {:error, :closed}}, 1_000
+  end
+
+  test "a pending client ID reply after the scope deadline kills its driver" do
+    {driver, monitor} = isolated_callback_dummy()
+    tag = make_ref()
+    from = {self(), tag}
+    state = isolated_callback_state(driver, :client_id, from, -1)
+
+    assert {:noreply, %{op: :closing, from: nil}} =
+             Connection.Owner.handle_info({:response, {:ok, "42"}}, state)
+
+    assert_receive {^tag, {:error, :deadline_exceeded}}, 1_000
+    assert_receive {:DOWN, ^monitor, :process, ^driver, :killed}, 1_000
+  end
+
   test "invalid calls leave a ready owner unchanged" do
     {driver, _observer} = isolated_callback_dummy()
     state = isolated_callback_state(driver, :ready, nil, 5_000)
