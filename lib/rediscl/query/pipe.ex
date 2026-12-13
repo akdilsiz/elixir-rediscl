@@ -188,9 +188,22 @@ defmodule Rediscl.Query.Pipe do
         set_writes: true
       )
 
+  Set `sorted_set_writes: true` for ZADD, ZINCRBY and ZREM. Each takes one
+  binary key and one binary member. The score and increment must be integers.
+
+      Rediscl.Query.Pipe.build_ordered(
+        [
+          zadd: ["scores", 10, "alice"],
+          zincrby: ["scores", -2, "alice"],
+          zrem: ["scores", "alice"]
+        ],
+        sorted_set_writes: true
+      )
+
   This only builds commands; it does not send them. When executed, SPOP
   removes and returns random members. If a write reply is lost, do not
   retry automatically: the server may already have applied the write.
+  In particular, retrying ZINCRBY can apply the increment twice.
   """
   @spec build_ordered(keyword(), keyword()) :: [list()]
   def build_ordered(pipes, opts) when is_list(pipes) do
@@ -199,6 +212,7 @@ defmodule Rediscl.Query.Pipe do
     set_reads = Map.get(flags, :set_reads, false)
     set_writes = Map.get(flags, :set_writes, false)
     sorted_set_reads = Map.get(flags, :sorted_set_reads, false)
+    sorted_set_writes = Map.get(flags, :sorted_set_writes, false)
     sorted_set_ranges = Map.get(flags, :sorted_set_ranges, false)
     sorted_set_by_score_lex = Map.get(flags, :sorted_set_by_score_lex, false)
     set_sampling_and_scans = Map.get(flags, :set_sampling_and_scans, false)
@@ -265,6 +279,23 @@ defmodule Rediscl.Query.Pipe do
 
         {name, _args} when sorted_set_reads and name in [:zrank, :zrevrank, :zscore] ->
           raise ArgumentError, "sorted set reads require [binary_key, binary_member]"
+
+        {:zadd, [key, score, member]}
+        when sorted_set_writes and is_binary(key) and is_integer(score) and is_binary(member) ->
+          zadd(key, score, member)
+
+        {:zincrby, [key, increment, member]}
+        when sorted_set_writes and is_binary(key) and is_integer(increment) and is_binary(member) ->
+          zincrby(key, increment, member)
+
+        {name, _} when sorted_set_writes and name in [:zadd, :zincrby] ->
+          raise ArgumentError, "zadd and zincrby require [binary_key, integer, binary_member]"
+
+        {:zrem, [key, member]} when sorted_set_writes and is_binary(key) and is_binary(member) ->
+          zrem(key, member)
+
+        {:zrem, _} when sorted_set_writes ->
+          raise ArgumentError, "zrem requires [binary_key, binary_member]"
 
         {name, args}
         when sorted_set_ranges and name in [:zrange, :zrevrange, :zcount, :zlexcount] ->
@@ -380,7 +411,8 @@ defmodule Rediscl.Query.Pipe do
     :sorted_set_ranges,
     :sorted_set_by_score_lex,
     :set_sampling_and_scans,
-    :set_writes
+    :set_writes,
+    :sorted_set_writes
   ]
 
   defp ordered_flags!(opts) do
@@ -393,6 +425,12 @@ defmodule Rediscl.Query.Pipe do
 
       _, _ ->
         cond do
+          Keyword.has_key?(opts, :sorted_set_writes) ->
+            raise ArgumentError,
+                  "expected unique :cardinality, :set_reads, :sorted_set_reads, " <>
+                    ":sorted_set_ranges, :sorted_set_by_score_lex, :set_sampling_and_scans, " <>
+                    ":set_writes and :sorted_set_writes boolean options"
+
           Keyword.has_key?(opts, :set_writes) ->
             raise ArgumentError,
                   "expected unique :cardinality, :set_reads, :sorted_set_reads, " <>
