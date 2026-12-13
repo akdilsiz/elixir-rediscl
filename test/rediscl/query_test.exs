@@ -220,6 +220,42 @@ defmodule Rediscl.QueryTest do
              )
   end
 
+  test "set read pipelines preserve reply order and handle missing keys" do
+    owned = key("set-reads")
+    assert Query.sadd(owned, ["a", "b"]) == {:ok, "2"}
+
+    commands = [
+      sismember: [owned, "a"],
+      smembers: owned,
+      sismember: [owned, "c"],
+      sismember: [owned, "b"]
+    ]
+
+    assert {:ok, [{:ok, "1"}, {:ok, members}, {:ok, "0"}, {:ok, "1"}]} =
+             Query.pipe_results(Pipe.build_ordered(commands, set_reads: true))
+
+    assert Enum.sort(members) == ["a", "b"]
+
+    missing = key("set-reads-missing")
+    commands = [smembers: missing, sismember: [missing, "a"]]
+
+    assert Query.pipe_results(Pipe.build_ordered(commands, set_reads: true)) ==
+             {:ok, [{:ok, []}, {:ok, "0"}]}
+  end
+
+  test "set read pipelines preserve full wrong-type errors" do
+    owned = key("set-reads-wrong-type")
+    assert {:ok, "OK"} = Query.set(owned, "text")
+    assert {:error, members_error} = Query.smembers(owned)
+    assert <<"WRONGTYPE ", _::binary>> = members_error
+    assert {:error, member_error} = Query.sismember(owned, "a")
+    assert <<"WRONGTYPE ", _::binary>> = member_error
+    commands = [smembers: owned, sismember: [owned, "a"]]
+
+    assert {:ok, [{:error, ^members_error}, {:error, ^member_error}]} =
+             Query.pipe_results(Pipe.build_ordered(commands, set_reads: true))
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end

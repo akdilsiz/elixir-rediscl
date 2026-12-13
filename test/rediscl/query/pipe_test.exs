@@ -139,6 +139,80 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "set reads preserve order and accept arbitrary binaries" do
+    key = <<0, 255>>
+    commands = [sismember: [key, ""], smembers: "", sismember: [key, key], smembers: ""]
+
+    expected = [
+      ["SISMEMBER", key, ""],
+      ["SMEMBERS", ""],
+      ["SISMEMBER", key, key],
+      ["SMEMBERS", ""]
+    ]
+
+    cards = [scard: key, zcard: key]
+    counts = [["SCARD", key], ["ZCARD", key]]
+
+    assert build_ordered(commands, set_reads: true) == expected
+
+    for opts <- [[set_reads: true, cardinality: true], [cardinality: true, set_reads: true]] do
+      assert build_ordered(commands ++ cards, opts) == expected ++ counts
+    end
+
+    for opts <- [[set_reads: true, cardinality: false], [set_reads: false, cardinality: true]] do
+      {input, output} = if opts[:set_reads], do: {commands, expected}, else: {cards, counts}
+
+      for order <- [opts, Enum.reverse(opts)] do
+        assert build_ordered(input, order) == output
+      end
+    end
+  end
+
+  test "set reads reject malformed commands and invalid options" do
+    for command <- [
+          smembers: ["k"],
+          smembers: :k,
+          sismember: ["k"],
+          sismember: ["k", "m", "extra"],
+          sismember: {"k", "m"},
+          sismember: [:k, "m"],
+          sismember: ["k", 1]
+        ] do
+      assert_raise ArgumentError, fn -> build_ordered([command], set_reads: true) end
+    end
+
+    for opts <- [
+          [set_reads: true, set_reads: false],
+          [cardinality: true, cardinality: true],
+          [set_reads: :yes],
+          [cardinality: 1],
+          [unknown: true],
+          [:set_reads],
+          :set_reads
+        ] do
+      assert_raise ArgumentError, fn -> build_ordered([], opts) end
+    end
+  end
+
+  test "set reads and cardinality require their own opt-ins" do
+    for command <- [smembers: "k", sismember: ["k", "m"]] do
+      assert_raise FunctionClauseError, fn -> build_ordered([command]) end
+      assert_raise FunctionClauseError, fn -> build([command]) end
+
+      for opts <- [[cardinality: true], [set_reads: false], [cardinality: true, set_reads: false]] do
+        assert_raise FunctionClauseError, fn -> build_ordered([command], opts) end
+      end
+    end
+
+    for opts <- [
+          [set_reads: true],
+          [set_reads: true, cardinality: false],
+          [cardinality: false, set_reads: true]
+        ] do
+      assert_raise FunctionClauseError, fn -> build_ordered([scard: "k"], opts) end
+    end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
