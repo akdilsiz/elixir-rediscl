@@ -8,6 +8,42 @@ defmodule RedisclTest do
 
   alias Rediscl.Work
 
+  test "clearrediscldb refuses to run with or without options" do
+    source = Path.expand("../lib/mix/tasks/cleardb.ex", __DIR__)
+
+    # Do not give a regressed task access to this VM's project or Rediscl pool.
+    child = ~S"""
+    import ExUnit.Assertions
+
+    [source] = System.argv()
+    :ok = Mix.start()
+    assert Mix.Project.get() == nil
+    assert :code.which(Rediscl.Query) == :non_existing
+    assert :code.where_is_file(String.to_charlist("rediscl.app")) == :non_existing
+
+    Code.compile_file(source)
+    task = Mix.Task.get("clearrediscldb")
+    assert task == Mix.Tasks.Clearrediscldb
+
+    for args <- [[], ["--force"]] do
+      error = assert_raise Mix.Error, fn -> task.run(args) end
+      assert Exception.message(error) =~ "mix clearrediscldb is disabled to prevent bulk deletion"
+      assert Exception.message(error) =~ "Tests must delete only the keys they create"
+    end
+    """
+
+    env = Enum.map(~w(ELIXIR_ERL_OPTIONS ERL_AFLAGS ERL_FLAGS ERL_LIBS ERL_ZFLAGS), &{&1, nil})
+
+    {output, status} =
+      System.cmd("elixir", ["--erl", "+S 2:2 +SDcpu 1 +SDio 1", "-e", child, "--", source],
+        cd: System.tmp_dir!(),
+        env: env,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, "isolated clearrediscldb contract failed (exit #{status}):\n#{output}"
+  end
+
   for scenario <- ~w(defaults legacy override) do
     @tag timeout: 20_000
     test "worker timeout wiring with #{scenario} settings" do
