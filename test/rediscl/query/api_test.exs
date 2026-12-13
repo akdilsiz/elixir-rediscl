@@ -296,6 +296,55 @@ defmodule Rediscl.Query.ApiTest do
              Api.zcard("key:1")
   end
 
+  test "sorted set vectors keep map keys and members raw without jsonable" do
+    key = %{"id" => 1}
+    member = %{"member" => "alpha"}
+
+    for opts <- [[], [encode_key: true]] do
+      assert Api.zadd(key, 4, member, opts) == ["ZADD", key, 4, member]
+      assert Api.zrange(key, 0, -1, opts) == ["ZRANGE", key, 0, -1]
+      assert Api.zscore(key, member, opts) == ["ZSCORE", key, member]
+      assert Api.zcard(key, opts) == ["ZCARD", key]
+    end
+  end
+
+  test "jsonable alone encodes sorted set map members but not map keys" do
+    key = %{"id" => 1}
+    member = %{"member" => "alpha"}
+    json_member = ~s({"member":"alpha"})
+
+    for opts <- [[jsonable: true], [jsonable: true, encode_key: false]] do
+      assert Api.zadd(key, 4, member, opts) == ["ZADD", key, 4, json_member]
+      assert Api.zrange(key, 0, -1, opts) == ["ZRANGE", key, 0, -1]
+      assert Api.zscore(key, member, opts) == ["ZSCORE", key, json_member]
+      assert Api.zcard(key, opts) == ["ZCARD", key]
+    end
+  end
+
+  test "both JSON key options encode sorted set map keys and members" do
+    key = %{"id" => 1}
+    member = %{"member" => "alpha"}
+    json_key = ~s({"id":1})
+    json_member = ~s({"member":"alpha"})
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.zadd(key, 4, member, opts) == ["ZADD", json_key, 4, json_member]
+    assert Api.zrange(key, 0, -1, opts) == ["ZRANGE", json_key, 0, -1]
+    assert Api.zscore(key, member, opts) == ["ZSCORE", json_key, json_member]
+    assert Api.zcard(key, opts) == ["ZCARD", json_key]
+  end
+
+  test "sorted set vectors preserve raw binary key and member bytes with both JSON options" do
+    key = <<255, 0, 128>>
+    member = <<128, 0, 254>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.zadd(key, 4, member, opts) == ["ZADD", key, 4, member]
+    assert Api.zrange(key, 0, -1, opts) == ["ZRANGE", key, 0, -1]
+    assert Api.zscore(key, member, opts) == ["ZSCORE", key, member]
+    assert Api.zcard(key, opts) == ["ZCARD", key]
+  end
+
   test "zcount/3" do
     assert ["ZCOUNT", "key:1", 1, 2] ==
              Api.zcount("key:1", 1, 2)

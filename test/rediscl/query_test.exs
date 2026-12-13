@@ -2105,6 +2105,48 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "1"} = Query.zcard(key(%{key: :key}), [{:jsonable, true}, {:encode_key, true}])
   end
 
+  test "sorted set commands share the physical JSON key and preserve member score order" do
+    owned = key(%{})
+    json_key = Jason.encode!(owned)
+    opts = [jsonable: true, encode_key: true]
+    high = %{"member" => "map-alpha"}
+    low = %{"member" => "map-zeta"}
+    json_high = ~s({"member":"map-alpha"})
+    json_low = ~s({"member":"map-zeta"})
+
+    assert Query.exists(json_key) == {:ok, "0"}
+    assert Query.zadd(owned, 4, high, opts) == {:ok, "1"}
+    assert Query.zadd(owned, -2, low, opts) == {:ok, "1"}
+
+    assert Query.zrange(owned, 0, -1, opts) == {:ok, [json_low, json_high]}
+    assert Query.zscore(owned, low, opts) == {:ok, "-2"}
+    assert Query.zscore(owned, high, opts) == {:ok, "4"}
+    assert Query.zcard(owned, opts) == {:ok, "2"}
+
+    assert Query.zrange(json_key, 0, -1) == {:ok, [json_low, json_high]}
+    assert Query.zscore(json_key, json_low) == {:ok, "-2"}
+    assert Query.zscore(json_key, json_high) == {:ok, "4"}
+    assert Query.zcard(json_key) == {:ok, "2"}
+  end
+
+  test "sorted set commands preserve raw binary key and member bytes with both JSON options" do
+    owned = key("sorted-set-json-contract:raw:" <> <<255, 0, 128>>)
+    opts = [jsonable: true, encode_key: true]
+    high = <<0, 255, 128>>
+    low = <<255, 0, 254>>
+
+    assert Query.exists(owned) == {:ok, "0"}
+    assert Query.zadd(owned, 7, high, opts) == {:ok, "1"}
+    assert Query.zadd(owned, 1, low, opts) == {:ok, "1"}
+
+    for read_opts <- [opts, []] do
+      assert Query.zrange(owned, 0, -1, read_opts) == {:ok, [low, high]}
+      assert Query.zscore(owned, low, read_opts) == {:ok, "1"}
+      assert Query.zscore(owned, high, read_opts) == {:ok, "7"}
+      assert Query.zcard(owned, read_opts) == {:ok, "2"}
+    end
+  end
+
   test "zcount/3 with given key and min and max" do
     {:ok, "1"} = Query.zadd(key("key:1"), 1, "value1")
     {:ok, "1"} = Query.zadd(key("key:1"), 2, "value2")
