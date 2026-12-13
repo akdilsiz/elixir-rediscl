@@ -1433,6 +1433,61 @@ defmodule Rediscl.QueryTest do
              Query.scard(key(%{key: :scard}), [{:jsonable, true}])
   end
 
+  test "direct set operations preserve input sets, SDIFF order and repeated keys" do
+    a = key("set-operations:a")
+    b = key("set-operations:b")
+    assert {:ok, "2"} = Query.sadd(a, ["a", "shared"])
+    assert {:ok, "2"} = Query.sadd(b, ["b", "shared"])
+
+    assert {:ok, ["a"]} = Query.sdiff([a, b])
+    assert {:ok, ["b"]} = Query.sdiff([b, a])
+    assert {:ok, []} = Query.sdiff([a, a])
+    assert {:ok, ["shared"]} = Query.sinter([a, b])
+    assert {:ok, union} = Query.sunion([a, b])
+    assert Enum.sort(union) == ["a", "b", "shared"]
+
+    assert {:ok, a_members} = Query.smembers(a)
+    assert Enum.sort(a_members) == ["a", "shared"]
+    assert {:ok, b_members} = Query.smembers(b)
+    assert Enum.sort(b_members) == ["b", "shared"]
+  end
+
+  test "direct set operations treat absent keys as empty without creating them" do
+    present = key("set-operations:present")
+    missing = key("set-operations:missing")
+    assert {:ok, "2"} = Query.sadd(present, ["a", "shared"])
+    assert {:ok, "0"} = Query.exists(missing)
+
+    assert {:ok, []} = Query.sdiff([missing, present])
+    assert {:ok, difference} = Query.sdiff([present, missing])
+    assert Enum.sort(difference) == ["a", "shared"]
+    assert {:ok, []} = Query.sinter([present, missing])
+    assert {:ok, union} = Query.sunion([missing, present])
+    assert Enum.sort(union) == ["a", "shared"]
+    assert {:ok, []} = Query.sunion([missing])
+
+    assert {:ok, members} = Query.smembers(present)
+    assert Enum.sort(members) == ["a", "shared"]
+    assert {:ok, "0"} = Query.exists(missing)
+  end
+
+  test "direct set operations retain WRONGTYPE with a populated set and a string" do
+    set = key("set-operations:set")
+    string = key("set-operations:string")
+    assert {:ok, "2"} = Query.sadd(set, ["a", "shared"])
+    assert {:ok, "OK"} = Query.set(string, "not-a-set")
+
+    for keys <- [[set, string], [string, set]] do
+      assert {:error, "WRONGTYPE " <> _} = Query.sdiff(keys)
+      assert {:error, "WRONGTYPE " <> _} = Query.sinter(keys)
+      assert {:error, "WRONGTYPE " <> _} = Query.sunion(keys)
+    end
+
+    assert {:ok, members} = Query.smembers(set)
+    assert Enum.sort(members) == ["a", "shared"]
+    assert {:ok, "not-a-set"} = Query.get(string)
+  end
+
   test "sdiff/1 with given keys" do
     {:ok, "2"} = Query.sadd(key("key:1"), ["value1", "value2"])
     {:ok, "1"} = Query.sadd(key("key:2"), ["value1"])

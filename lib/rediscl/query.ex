@@ -231,14 +231,41 @@ defmodule Rediscl.Query do
   @doc ""
   def scard(key, opts \\ []), do: query(Api.scard(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Returns members of the first set that appear in none of the other sets.
+
+  A missing first key gives an empty result. Missing later keys remove nothing.
+  The server may return members in any order.
+
+  Sends one `SDIFF` command directly to a standalone server without Cluster routing.
+
+  ## Examples
+
+  Suppose `A` contains `"a"` and `"shared"`, and `B` contains `"b"` and
+  `"shared"`. With the default raw values, reversing the keys changes the result:
+
+      Rediscl.Query.sdiff(["A", "B"])     # => {:ok, ["a"]}
+      Rediscl.Query.sdiff(["B", "A"], []) # => {:ok, ["b"]}
+  """
   def sdiff(keys, opts \\ []), do: query(Api.sdiff(keys, opts), opts)
 
   @doc ""
   def sdiffstore(key, keys, opts \\ []),
     do: query(Api.sdiffstore(key, keys, opts), opts)
 
-  @doc ""
+  @doc """
+  Returns members common to all the sets, in no particular order.
+
+  A missing key counts as an empty set, so the intersection is empty.
+  Sends one `SINTER` command directly to a standalone server without Cluster routing.
+
+  ## Examples
+
+  Suppose `A` contains `"a"` and `"shared"`, and `B` contains `"b"` and
+  `"shared"`. With the default raw values:
+
+      Rediscl.Query.sinter(["A", "B"]) # => {:ok, ["shared"]}
+  """
   def sinter(keys, opts \\ []), do: query(Api.sinter(keys, opts), opts)
 
   @doc ""
@@ -278,7 +305,20 @@ defmodule Rediscl.Query do
   def sscan(key, values, opts \\ []),
     do: query(Api.sscan(key, values, opts), opts)
 
-  @doc ""
+  @doc """
+  Returns each distinct member of any of the sets, in no particular order.
+
+  Missing keys contribute no members. If all keys are missing, the union is empty.
+  Sends one `SUNION` command directly to a standalone server without Cluster routing.
+
+  ## Examples
+
+  Suppose `A` contains `"a"` and `"shared"`, and `B` contains `"b"` and
+  `"shared"`. Sort the default raw values here only to show a consistent result:
+
+      {:ok, members} = Rediscl.Query.sunion(["A", "B"])
+      Enum.sort(members) # => ["a", "b", "shared"]
+  """
   def sunion(keys, opts \\ []), do: query(Api.sunion(keys, opts), opts)
 
   @doc ""

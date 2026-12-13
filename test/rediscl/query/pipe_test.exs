@@ -4,6 +4,28 @@ defmodule Rediscl.Query.PipeTest do
 
   import Rediscl.Query.Pipe
 
+  test "set operation names remain unsupported by the pipe builders" do
+    opts = [
+      cardinality: true,
+      set_reads: true,
+      sorted_set_reads: true,
+      sorted_set_ranges: true,
+      sorted_set_by_score_lex: true,
+      set_sampling_and_scans: true,
+      set_writes: true,
+      sorted_set_writes: true,
+      sorted_set_range_removals: true
+    ]
+
+    for name <- [:sdiff, :sinter, :sunion] do
+      command = [{name, ["only-key"]}]
+
+      assert_raise FunctionClauseError, fn -> build(command) end
+      assert_raise FunctionClauseError, fn -> build_ordered(command) end
+      assert_raise FunctionClauseError, fn -> build_ordered(command, opts) end
+    end
+  end
+
   test "ordered builder handles empty and single entries" do
     assert build_ordered([]) == []
     assert build_ordered(get: "only-key") == [["GET", "only-key"]]
