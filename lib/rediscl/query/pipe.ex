@@ -155,6 +155,35 @@ defmodule Rediscl.Query.Pipe do
     Enum.map(pipes, &build_ordered_command/1)
   end
 
+  @doc """
+  Builds commands in order, preserving duplicates.
+
+  Set `cardinality: true` to enable SCARD and ZCARD with binary keys.
+  An empty option list or `cardinality: false` delegates to `build_ordered/1`.
+  """
+  @spec build_ordered(keyword(), keyword()) :: [list()]
+  def build_ordered(pipes, []) when is_list(pipes),
+    do: build_ordered(pipes)
+
+  def build_ordered(pipes, [cardinality: false]) when is_list(pipes),
+    do: build_ordered(pipes)
+
+  def build_ordered(pipes, [cardinality: true]) when is_list(pipes) do
+    Enum.map(pipes, fn
+      {:scard, key} when is_binary(key) -> scard(key)
+      {:zcard, key} when is_binary(key) -> zcard(key)
+
+      {op, _key} when op in [:scard, :zcard] ->
+        raise ArgumentError, "scard and zcard require a binary key"
+
+      command -> build_ordered_command(command)
+    end)
+  end
+
+  def build_ordered(pipes, _opts) when is_list(pipes) do
+    raise ArgumentError, "expected only the :cardinality boolean option"
+  end
+
   @doc ""
   def build(pipes) when is_list(pipes) do
     Enum.into(pipes, %{})
