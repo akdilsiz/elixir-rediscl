@@ -160,21 +160,18 @@ defmodule Rediscl.Query.Pipe do
 
   Set `cardinality: true` to enable SCARD and ZCARD with binary keys.
   Set `set_reads: true` for `smembers: key` and `sismember: [key, member]`.
-  Keys and members must be binaries. Both options are off by default.
+  Set `sorted_set_reads: true` for ZRANK, ZREVRANK and ZSCORE. Each takes
+  `[key, member]`, for example `zrank: ["scores", "alice"]`.
+  Keys and members must be binaries. All three options are off by default.
   """
   @spec build_ordered(keyword(), keyword()) :: [list()]
   def build_ordered(pipes, opts) when is_list(pipes) do
-    {cardinality, set_reads} =
-      case opts do
-        [] -> {false, false}
-        [cardinality: c] when is_boolean(c) -> {c, false}
-        [set_reads: s] when is_boolean(s) -> {false, s}
-        [cardinality: c, set_reads: s] when is_boolean(c) and is_boolean(s) -> {c, s}
-        [set_reads: s, cardinality: c] when is_boolean(c) and is_boolean(s) -> {c, s}
-        _ -> invalid_ordered_options!(opts)
-      end
+    flags = ordered_flags!(opts)
+    cardinality = Map.get(flags, :cardinality, false)
+    set_reads = Map.get(flags, :set_reads, false)
+    sorted_set_reads = Map.get(flags, :sorted_set_reads, false)
 
-    if cardinality or set_reads do
+    if cardinality or set_reads or sorted_set_reads do
       Enum.map(pipes, fn
         {:scard, key} when cardinality and is_binary(key) ->
           scard(key)
@@ -197,12 +194,46 @@ defmodule Rediscl.Query.Pipe do
         {:sismember, _} when set_reads ->
           raise ArgumentError, "sismember requires [binary_key, binary_member]"
 
+        {:zrank, [key, member]}
+        when sorted_set_reads and is_binary(key) and is_binary(member) ->
+          zrank(key, member)
+
+        {:zrevrank, [key, member]}
+        when sorted_set_reads and is_binary(key) and is_binary(member) ->
+          zrevrank(key, member)
+
+        {:zscore, [key, member]}
+        when sorted_set_reads and is_binary(key) and is_binary(member) ->
+          zscore(key, member)
+
+        {name, _args} when sorted_set_reads and name in [:zrank, :zrevrank, :zscore] ->
+          raise ArgumentError, "sorted set reads require [binary_key, binary_member]"
+
         command ->
           build_ordered_command(command)
       end)
     else
       build_ordered(pipes)
     end
+  end
+
+  defp ordered_flags!(opts) do
+    unless Keyword.keyword?(opts), do: invalid_ordered_options!(opts)
+
+    Enum.reduce(opts, %{}, fn
+      {key, value}, flags
+      when key in [:cardinality, :set_reads, :sorted_set_reads] and
+             is_boolean(value) and not is_map_key(flags, key) ->
+        Map.put(flags, key, value)
+
+      _, _ ->
+        if Keyword.has_key?(opts, :sorted_set_reads) do
+          raise ArgumentError,
+                "expected unique :cardinality, :set_reads and :sorted_set_reads boolean options"
+        else
+          invalid_ordered_options!(opts)
+        end
+    end)
   end
 
   defp invalid_ordered_options!(opts) do

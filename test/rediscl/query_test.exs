@@ -256,6 +256,63 @@ defmodule Rediscl.QueryTest do
              Query.pipe_results(Pipe.build_ordered(commands, set_reads: true))
   end
 
+  test "ordered sorted-set reads return ranks, scores, and tagged missing values" do
+    owned = key("sorted-set-reads")
+
+    for {score, member} <- [{-7, "low"}, {2, "mid"}, {11, "high"}] do
+      assert Query.zadd(owned, score, member) == {:ok, "1"}
+    end
+
+    commands = [
+      zrank: [owned, "low"],
+      zrevrank: [owned, "low"],
+      zscore: [owned, "low"],
+      zcard: owned,
+      zrank: [owned, "low"],
+      zrank: [owned, "missing"],
+      zrevrank: [owned, "missing"],
+      zscore: [owned, "missing"]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_reads: true, cardinality: true)
+
+    assert Query.pipe_results(vectors) ==
+             {:ok,
+              [
+                ok: "0",
+                ok: "2",
+                ok: "-7",
+                ok: "3",
+                ok: "0",
+                ok: :undefined,
+                ok: :undefined,
+                ok: :undefined
+              ]}
+
+    absent = key("absent-sorted-set")
+    commands = [zrank: [absent, "low"], zrevrank: [absent, "low"], zscore: [absent, "low"]]
+
+    assert Query.pipe_results(Pipe.build_ordered(commands, sorted_set_reads: true)) ==
+             {:ok, [ok: :undefined, ok: :undefined, ok: :undefined]}
+  end
+
+  test "ordered sorted-set reads preserve exact wrong-type errors" do
+    owned = key("sorted-set-wrong-type")
+    assert {:ok, "OK"} = Query.set(owned, "text")
+    assert {:error, rank_error} = Query.zrank(owned, "member")
+    assert {:error, reverse_error} = Query.zrevrank(owned, "member")
+    assert {:error, score_error} = Query.zscore(owned, "member")
+
+    for error <- [rank_error, reverse_error, score_error] do
+      assert <<"WRONGTYPE ", _::binary>> = error
+    end
+
+    commands = [zrank: [owned, "member"], zrevrank: [owned, "member"], zscore: [owned, "member"]]
+
+    assert {:ok, [{:error, ^rank_error}, {:error, ^reverse_error}, {:error, ^score_error}]} =
+             Query.pipe_results(Pipe.build_ordered(commands, sorted_set_reads: true))
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end
