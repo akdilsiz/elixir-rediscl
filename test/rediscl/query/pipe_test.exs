@@ -79,6 +79,66 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "ordered cardinality preserves command order, duplicates, and binary keys" do
+    raw = <<0, 255, 128>>
+    commands = [scard: raw, append: ["k", "v"], zcard: "", scard: raw, zcard: raw, scard: ""]
+
+    assert build_ordered(commands, cardinality: true) == [
+             ["SCARD", raw],
+             ["APPEND", "k", "v"],
+             ["ZCARD", ""],
+             ["SCARD", raw],
+             ["ZCARD", raw],
+             ["SCARD", ""]
+           ]
+
+    assert build_ordered([], cardinality: true) == []
+
+    assert_raise FunctionClauseError, fn ->
+      build_ordered([smembers: "k"], cardinality: true)
+    end
+  end
+
+  test "cardinality remains unavailable on legacy paths" do
+    commands = [append: ["k", "v"]]
+    assert build_ordered(commands) == [["APPEND", "k", "v"]]
+
+    for opts <- [[], [cardinality: false]] do
+      assert build_ordered(commands, opts) == build_ordered(commands)
+      assert build_ordered([], opts) == []
+    end
+
+    for name <- [:scard, :zcard] do
+      commands = [{name, "k"}]
+      assert_raise FunctionClauseError, fn -> build(commands) end
+      assert_raise FunctionClauseError, fn -> build_ordered(commands) end
+
+      for opts <- [[], [cardinality: false]] do
+        assert_raise FunctionClauseError, fn -> build_ordered(commands, opts) end
+      end
+    end
+  end
+
+  test "ordered cardinality rejects invalid keys and options" do
+    for name <- [:scard, :zcard], key <- [nil, 1, [107], <<1::1>>] do
+      assert_raise ArgumentError, "scard and zcard require a binary key", fn ->
+        build_ordered([{name, key}], cardinality: true)
+      end
+    end
+
+    for opts <- [
+          [:cardinality],
+          [cardinality: "true"],
+          [cardinality: true, cardinality: true],
+          [unknown: true],
+          [cardinality: true, unknown: false]
+        ] do
+      assert_raise ArgumentError, "expected only the :cardinality boolean option", fn ->
+        build_ordered([append: ["k", "v"]], opts)
+      end
+    end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]

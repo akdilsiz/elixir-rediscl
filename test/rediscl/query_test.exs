@@ -188,6 +188,38 @@ defmodule Rediscl.QueryTest do
     assert Query.get(owned) == {:error, :undefined}
   end
 
+  test "ordered cardinality pipelines preserve counts and exact wrong-type errors" do
+    set = key("ordered_cardinality_set")
+    sorted = key("ordered_cardinality_sorted")
+    missing = key("ordered_cardinality_missing")
+
+    assert {:ok, "2"} = Query.sadd(set, ["a", "b"])
+
+    for {score, member} <- [{1, "a"}, {2, "b"}, {3, "c"}] do
+      assert {:ok, "1"} = Query.zadd(sorted, score, member)
+    end
+
+    assert {:error, set_wrongtype} = Query.zcard(set)
+    assert <<"WRONGTYPE ", _::binary>> = set_wrongtype
+    assert {:error, sorted_wrongtype} = Query.scard(sorted)
+    assert <<"WRONGTYPE ", _::binary>> = sorted_wrongtype
+
+    assert {:ok, [{:ok, "2"}, {:error, ^set_wrongtype}, {:ok, "2"}]} =
+             Query.pipe_results(
+               Pipe.build_ordered([scard: set, zcard: set, scard: set], cardinality: true)
+             )
+
+    assert {:ok, [{:ok, "3"}, {:error, ^sorted_wrongtype}, {:ok, "3"}]} =
+             Query.pipe_results(
+               Pipe.build_ordered([zcard: sorted, scard: sorted, zcard: sorted], cardinality: true)
+             )
+
+    assert {:ok, [{:ok, "0"}, {:ok, "0"}]} =
+             Query.pipe_results(
+               Pipe.build_ordered([scard: missing, zcard: missing], cardinality: true)
+             )
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end
