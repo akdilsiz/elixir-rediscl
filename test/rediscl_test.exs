@@ -18,6 +18,115 @@ defmodule RedisclTest do
     )
   end
 
+  defmodule IsolatedLifecycleStub do
+    use GenServer, restart: :temporary
+
+    def start_link({state, opts}), do: GenServer.start_link(__MODULE__, state, opts)
+
+    @impl true
+    def init(state), do: {:ok, state}
+
+    # Only these two DynamicSupervisor calls are stubbed; owner calls use GenServer.
+    @impl true
+    def handle_call({:start_child, _}, {caller, _}, {:supervisor, test, result} = state) do
+      send(test, {:isolated_start, self(), caller})
+
+      case result do
+        :exit -> {:stop, :normal, state}
+        reply -> {:reply, reply, state}
+      end
+    end
+
+    def handle_call(
+          {:terminate_child, owner},
+          {caller, _},
+          {:supervisor, test, {:ok, owner}} = state
+        ) do
+      send(test, {:isolated_terminate, self(), caller, owner})
+      {:reply, {:error, :not_found}, state}
+    end
+
+    def handle_call({token, op}, {caller, _}, {:owner, test, stop_on} = state) do
+      send(test, {:isolated_call, self(), caller, token, op})
+
+      cond do
+        op == stop_on -> {:stop, :normal, state}
+        op == :open -> {:reply, :ok, state}
+        true -> {:reply, {:error, :unexpected_operation}, state}
+      end
+    end
+
+    @impl true
+    def handle_info({:cancel, _}, {:owner, _, _} = state), do: {:stop, :normal, state}
+  end
+
+  defp start_isolated_supervisor(result) do
+    name = Rediscl.Connection.Supervisor
+    assert Process.whereis(name) == nil
+    start_supervised!({IsolatedLifecycleStub, {{:supervisor, self(), result}, [name: name]}})
+  end
+
+  for {op, error} <- [open: :connection_failed, client_id: :outcome_unknown, close: :close_failed] do
+    test "with_isolated classifies owner exit during #{op}" do
+      assert_isolated_owner_exit(unquote(op), unquote(error))
+    end
+  end
+
+  defp assert_isolated_owner_exit(op, expected_error) do
+    caller = self()
+
+    owner =
+      start_supervised!({IsolatedLifecycleStub, {{:owner, caller, op}, []}},
+        id: :isolated_test_owner
+      )
+
+    monitor = Process.monitor(owner)
+    supervisor = start_isolated_supervisor({:ok, owner})
+
+    assert Connection.with_isolated(isolated_deadline(), fn conn ->
+             send(caller, {:isolated_callback, self()})
+
+             if op == :client_id do
+               assert Connection.client_id(conn) == {:error, :outcome_unknown}
+               assert Connection.get_name(conn) == {:error, :closed}
+             end
+
+             :callback_success
+           end) == {:error, expected_error}
+
+    assert_receive {:DOWN, ^monitor, :process, ^owner, :normal}, 1_000
+    assert_received {:isolated_start, ^supervisor, ^caller}
+    assert_received {:isolated_call, ^owner, ^caller, token, :open}
+
+    if op != :open do
+      assert_received {:isolated_callback, ^caller}
+      assert_received {:isolated_call, ^owner, ^caller, ^token, ^op}
+    end
+
+    assert_received {:isolated_terminate, ^supervisor, ^caller, ^owner}
+    refute_received {:isolated_start, _, _}
+    refute_received {:isolated_callback, _}
+    refute_received {:isolated_call, _, _, _, _}
+    refute_received {:isolated_terminate, _, _, _}
+  end
+
+  for {reply, error} <- [{{:error, :failed_to_start_child}, :connection_failed}, {:exit, :disabled}] do
+    test "with_isolated classifies supervisor start failure as #{error}" do
+      caller = self()
+      supervisor = start_isolated_supervisor(unquote(Macro.escape(reply)))
+
+      assert Connection.with_isolated(isolated_deadline(), fn _ ->
+               send(caller, {:isolated_callback, self()})
+               :callback_success
+             end) == {:error, unquote(error)}
+
+      assert_received {:isolated_start, ^supervisor, ^caller}
+      refute_received {:isolated_start, _, _}
+      refute_received {:isolated_callback, _}
+      refute_received {:isolated_terminate, _, _, _}
+    end
+  end
+
   test "rejects malformed deadlines before attempting a checkout" do
     [deadline: deadline] = isolated_deadline()
 
