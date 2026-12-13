@@ -565,6 +565,137 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "builds ordered set writes without changing member bytes, order or repeats" do
+    key = <<255, 0, 128>>
+    member = <<128, 0, 255>>
+
+    commands = [
+      sadd: [key, member],
+      sadd: [key, ["b", "", member, "b"]],
+      srem: [key, ""],
+      spop: key,
+      srem: [key, [member, "b", member]],
+      spop: [key, 0],
+      spop: [key, 2],
+      sadd: [key, ""],
+      srem: [key, member],
+      spop: key,
+      sadd: ["", ""],
+      spop: ""
+    ]
+
+    assert build_ordered(commands, set_writes: true) == [
+             ["SADD", key, member],
+             ["SADD", key, "b", "", member, "b"],
+             ["SREM", key, ""],
+             ["SPOP", key],
+             ["SREM", key, member, "b", member],
+             ["SPOP", key, 0],
+             ["SPOP", key, 2],
+             ["SADD", key, ""],
+             ["SREM", key, member],
+             ["SPOP", key],
+             ["SADD", "", ""],
+             ["SPOP", ""]
+           ]
+  end
+
+  test "set writes are opt-in and independent of the older options" do
+    commands = [sadd: ["k", "a"], srem: ["k", ["a"]], spop: "k"]
+
+    old_commands = [
+      scard: "k",
+      smembers: "k",
+      zscore: ["k", "a"],
+      zrange: ["k", 0, -1],
+      zrangebyscore: ["k", "-inf", "+inf"],
+      srandmember: "k"
+    ]
+
+    old_opts = [
+      cardinality: true,
+      set_reads: true,
+      sorted_set_reads: true,
+      sorted_set_ranges: true,
+      sorted_set_by_score_lex: true,
+      set_sampling_and_scans: true
+    ]
+
+    opts = [{:set_writes, true} | old_opts]
+
+    expected = [
+      ["SADD", "k", "a"],
+      ["SREM", "k", "a"],
+      ["SPOP", "k"],
+      ["SCARD", "k"],
+      ["SMEMBERS", "k"],
+      ["ZSCORE", "k", "a"],
+      ["ZRANGE", "k", 0, -1],
+      ["ZRANGEBYSCORE", "k", "-inf", "+inf"],
+      ["SRANDMEMBER", "k"]
+    ]
+
+    for flags <- [opts, Enum.reverse(opts)] do
+      assert build_ordered(commands ++ old_commands, flags) == expected
+    end
+
+    for command <- old_commands do
+      assert_raise FunctionClauseError, fn -> build_ordered([command], set_writes: true) end
+    end
+
+    for {name, args} = command <- commands do
+      assert_raise FunctionClauseError, fn ->
+        Macro.expand_once(quote(do: begin(unquote([command]))), __ENV__)
+      end
+
+      assert_raise FunctionClauseError, fn -> build([command]) end
+      assert_raise FunctionClauseError, fn -> build(name, args) end
+      assert_raise FunctionClauseError, fn -> build_ordered([command]) end
+
+      for flags <- [[set_writes: false], old_opts, old_opts ++ [set_writes: false]] do
+        assert_raise FunctionClauseError, fn -> build_ordered([command], flags) end
+      end
+    end
+  end
+
+  test "rejects malformed set write arguments" do
+    invalid_member_args = [
+      "k",
+      ["k"],
+      ["k", "a", "b"],
+      ["k", "a" | :tail],
+      [:k, "a"],
+      [[?k], "a"],
+      ["k", :a],
+      ["k", []],
+      ["k", [["a"]]],
+      ["k", ["a", 1]],
+      ["k", ["a" | "b"]]
+    ]
+
+    for name <- [:sadd, :srem], args <- invalid_member_args do
+      assert_raise ArgumentError, fn -> build_ordered([{name, args}], set_writes: true) end
+    end
+
+    for args <- [:k, ["k"], [:k, 0], ["k", -1], ["k", "0"], ["k", 1.0], ["k", 1, 2]] do
+      assert_raise ArgumentError, fn -> build_ordered([spop: args], set_writes: true) end
+    end
+  end
+
+  test "rejects invalid set write opt-in options" do
+    commands = [sadd: ["k", "a"]]
+
+    for opts <- [
+          [set_writes: :yes],
+          [set_writes: true, set_writes: false],
+          [set_writes: true, set_reads: :yes],
+          [set_writes: true, unknown: true],
+          %{set_writes: true}
+        ] do
+      assert_raise ArgumentError, fn -> build_ordered(commands, opts) end
+    end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]

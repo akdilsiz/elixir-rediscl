@@ -544,6 +544,88 @@ defmodule Rediscl.QueryTest do
     end
   end
 
+  test "ordered set adds and removals report changes and preserve the exact members" do
+    owned = key("ordered-sadd-srem")
+    raw = <<255, 0, 128>>
+    assert Query.exists(owned) == {:ok, "0"}
+
+    commands = [
+      sadd: [owned, raw],
+      sadd: [owned, [raw, "", "remove-me", "keep-me", "remove-me"]],
+      smembers: owned,
+      srem: [owned, ""],
+      srem: [owned, ["remove-me", "missing", "remove-me"]],
+      srem: [owned, "removed-already"],
+      sadd: [owned, "keep-me"]
+    ]
+
+    vectors = Pipe.build_ordered(commands, set_writes: true, set_reads: true)
+
+    assert {:ok,
+            [
+              {:ok, "1"},
+              {:ok, "3"},
+              {:ok, added},
+              {:ok, "1"},
+              {:ok, "1"},
+              {:ok, "0"},
+              {:ok, "0"}
+            ]} = Query.pipe_results(vectors)
+
+    assert Enum.sort(added) == ["", "keep-me", "remove-me", raw]
+    assert {:ok, remaining} = Query.smembers(owned)
+    assert Enum.sort(remaining) == ["keep-me", raw]
+  end
+
+  test "ordered pop without a count removes and returns the only member" do
+    owned = key("ordered-spop-single")
+    member = <<0, 255, 128>>
+    assert Query.sadd(owned, member) == {:ok, "1"}
+
+    vectors = Pipe.build_ordered([spop: owned, spop: owned], set_writes: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [{:ok, member}, {:ok, :undefined}]}
+    assert Query.exists(owned) == {:ok, "0"}
+  end
+
+  test "ordered counted pop leaves the full set for zero and removes exactly the returned members" do
+    owned = key("ordered-spop-counted")
+    original = ["", "counted:a", "counted:b", <<255, 0>>]
+    assert Query.sadd(owned, original) == {:ok, "4"}
+
+    commands = [spop: [owned, 0], smembers: owned, spop: [owned, 2]]
+    vectors = Pipe.build_ordered(commands, set_writes: true, set_reads: true)
+
+    assert {:ok, [{:ok, []}, {:ok, after_zero}, {:ok, [_, _] = popped}]} =
+             Query.pipe_results(vectors)
+
+    assert Enum.sort(after_zero) == original
+    assert {:ok, [_, _] = remaining} = Query.smembers(owned)
+    assert Enum.sort(popped ++ remaining) == original
+  end
+
+  test "ordered set writes preserve missing replies and label wrong types in place" do
+    owned = key("ordered-set-writes-replies")
+    commands = [spop: owned, spop: [owned, 2], spop: [owned, 0]]
+    vectors = Pipe.build_ordered(commands, set_writes: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [{:ok, :undefined}, {:ok, []}, {:ok, []}]}
+    assert Query.exists(owned) == {:ok, "0"}
+    assert Query.set(owned, "not-a-set") == {:ok, "OK"}
+
+    commands = [sadd: [owned, "new"], srem: [owned, "old"]] ++ commands ++ [get: owned]
+    vectors = Pipe.build_ordered(commands, set_writes: true)
+
+    assert {:ok, [add, remove, single, counted, zero, {:ok, "not-a-set"}]} =
+             Query.pipe_results(vectors)
+
+    for reply <- [add, remove, single, counted, zero] do
+      assert {:error, "WRONGTYPE " <> _message} = reply
+    end
+
+    assert Query.get(owned) == {:ok, "not-a-set"}
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end
