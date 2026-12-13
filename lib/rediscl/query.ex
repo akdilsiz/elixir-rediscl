@@ -309,7 +309,29 @@ defmodule Rediscl.Query do
   @doc ""
   def smembers(key, opts \\ []), do: query(Api.smembers(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Moves a member from one set to another.
+
+  Pass the source key first, then the destination key and the member.
+  If the destination already contains the member, the move still returns
+  `{:ok, "1"}` and removes the member from the source without adding a duplicate.
+  Moving the last member removes the source key.
+
+  Sends one `SMOVE` command directly to a standalone server without Cluster routing.
+
+  ## Examples
+
+  Suppose `A` contains `"a"` and `"x"`, and `B` contains only `"b"`.
+  Moving `"x"` leaves `A` with only `"a"` and `B` with `"b"` and `"x"`.
+  With the default raw values:
+
+      Rediscl.Query.smove("A", "B", "x") # => {:ok, "1"}
+
+  If the source key or member is missing, neither set changes. Repeating
+  the call returns `{:ok, "0"}` because `"x"` is no longer in `A`:
+
+      Rediscl.Query.smove("A", "B", "x", []) # => {:ok, "0"}
+  """
   def smove(key_one, key_two, value, opts \\ []),
     do: query(Api.smove(key_one, key_two, value, opts), opts)
 

@@ -1723,6 +1723,87 @@ defmodule Rediscl.QueryTest do
     assert Enum.count(values) == 3
   end
 
+  test "direct SMOVE transfers a member between two nonempty sets" do
+    source = key("smove:source")
+    destination = key("smove:destination")
+    assert {:ok, "3"} = Query.sadd(source, ["move", "source-a", "source-b"])
+    assert {:ok, "2"} = Query.sadd(destination, ["destination-a", "destination-b"])
+
+    assert {:ok, "1"} = Query.smove(source, destination, "move")
+
+    assert {:ok, source_members} = Query.smembers(source)
+    assert Enum.sort(source_members) == ["source-a", "source-b"]
+    assert {:ok, destination_members} = Query.smembers(destination)
+    assert Enum.sort(destination_members) == ["destination-a", "destination-b", "move"]
+  end
+
+  test "direct SMOVE removes the source member even when it already exists at the destination" do
+    source = key("smove:source")
+    destination = key("smove:destination")
+    assert {:ok, "2"} = Query.sadd(source, ["shared", "source-only"])
+    assert {:ok, "2"} = Query.sadd(destination, ["destination-only", "shared"])
+
+    assert {:ok, "1"} = Query.smove(source, destination, "shared")
+
+    assert {:ok, ["source-only"]} = Query.smembers(source)
+    assert {:ok, destination_members} = Query.smembers(destination)
+    assert Enum.sort(destination_members) == ["destination-only", "shared"]
+  end
+
+  test "direct SMOVE leaves both sides unchanged when the source key is missing" do
+    source = key("smove:missing-source")
+    destination = key("smove:destination")
+    assert {:ok, "0"} = Query.exists(source)
+    assert {:ok, "2"} = Query.sadd(destination, ["destination-a", "destination-b"])
+
+    assert {:ok, "0"} = Query.smove(source, destination, "absent")
+
+    assert {:ok, "0"} = Query.exists(source)
+    assert {:ok, destination_members} = Query.smembers(destination)
+    assert Enum.sort(destination_members) == ["destination-a", "destination-b"]
+  end
+
+  test "direct SMOVE leaves both sets unchanged when the member is missing" do
+    source = key("smove:source")
+    destination = key("smove:destination")
+    assert {:ok, "2"} = Query.sadd(source, ["source-a", "source-b"])
+    assert {:ok, "2"} = Query.sadd(destination, ["destination-a", "destination-b"])
+
+    assert {:ok, "0"} = Query.smove(source, destination, "absent")
+
+    assert {:ok, source_members} = Query.smembers(source)
+    assert Enum.sort(source_members) == ["source-a", "source-b"]
+    assert {:ok, destination_members} = Query.smembers(destination)
+    assert Enum.sort(destination_members) == ["destination-a", "destination-b"]
+  end
+
+  test "direct SMOVE deletes an exhausted source and creates a missing destination" do
+    source = key("smove:source")
+    destination = key("smove:missing-destination")
+    assert {:ok, "1"} = Query.sadd(source, ["last"])
+    assert {:ok, "0"} = Query.exists(destination)
+
+    assert {:ok, "1"} = Query.smove(source, destination, "last")
+
+    assert {:ok, "0"} = Query.exists(source)
+    assert {:ok, ["last"]} = Query.smembers(destination)
+  end
+
+  test "direct SMOVE preserves both sides when either key has the wrong type" do
+    set = key("smove:set")
+    string = key("smove:string")
+    assert {:ok, "2"} = Query.sadd(set, ["keep", "move"])
+    assert {:ok, "OK"} = Query.set(string, "not-a-set")
+
+    for {source, destination} <- [{string, set}, {set, string}] do
+      assert {:error, "WRONGTYPE " <> _} = Query.smove(source, destination, "move")
+
+      assert {:ok, members} = Query.smembers(set)
+      assert Enum.sort(members) == ["keep", "move"]
+      assert {:ok, "not-a-set"} = Query.get(string)
+    end
+  end
+
   test "spop/2 wih given key and count value" do
     {:ok, "3"} = Query.sadd(key("key:1"), ["value1", "value2", "value3"])
 
