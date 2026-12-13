@@ -626,6 +626,92 @@ defmodule Rediscl.QueryTest do
     assert Query.get(owned) == {:ok, "not-a-set"}
   end
 
+  test "ordered ZADD inserts members and updates the exact score" do
+    owned = key("ordered-zadd")
+    raw = <<255, 0, 128>>
+    assert Query.exists(owned) == {:ok, "0"}
+
+    commands = [
+      zadd: [owned, -7, raw],
+      zadd: [owned, 0, ""],
+      zscore: [owned, raw],
+      zadd: [owned, 11, raw],
+      zscore: [owned, raw]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_writes: true, sorted_set_reads: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [ok: "1", ok: "1", ok: "-7", ok: "0", ok: "11"]}
+    assert Query.zrange(owned, 0, -1) == {:ok, ["", raw]}
+    assert Query.zscore(owned, "") == {:ok, "0"}
+    assert Query.zscore(owned, raw) == {:ok, "11"}
+  end
+
+  test "ordered ZINCRBY applies each repeated increment exactly once" do
+    owned = key("ordered-zincrby")
+    member = <<0, 128, 255>>
+    assert Query.zadd(owned, 3, member) == {:ok, "1"}
+    assert Query.zadd(owned, 8, "untouched") == {:ok, "1"}
+
+    commands = [
+      zincrby: [owned, -4, member],
+      zincrby: [owned, 0, member],
+      zincrby: [owned, -4, member],
+      zincrby: [owned, 2, member]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_writes: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [ok: "-1", ok: "-1", ok: "-5", ok: "-3"]}
+    assert Query.zrange(owned, 0, -1) == {:ok, [member, "untouched"]}
+    assert Query.zscore(owned, member) == {:ok, "-3"}
+    assert Query.zscore(owned, "untouched") == {:ok, "8"}
+  end
+
+  test "ordered ZREM reports missing and present members without changing the survivor" do
+    owned = key("ordered-zrem")
+    raw = <<128, 0, 255>>
+    assert Query.exists(owned) == {:ok, "0"}
+
+    commands = [
+      zrem: [owned, raw],
+      zadd: [owned, -1, raw],
+      zadd: [owned, 5, ""],
+      zrem: [owned, "missing"],
+      zrem: [owned, raw],
+      zrem: [owned, raw]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_writes: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [ok: "0", ok: "1", ok: "1", ok: "0", ok: "1", ok: "0"]}
+    assert Query.zrange(owned, 0, -1) == {:ok, [""]}
+    assert Query.zscore(owned, raw) == {:error, :undefined}
+    assert Query.zscore(owned, "") == {:ok, "5"}
+  end
+
+  test "ordered sorted-set writes label WRONGTYPE replies in place" do
+    owned = key("ordered-sorted-set-writes-wrong-type")
+    assert Query.set(owned, "not-a-sorted-set") == {:ok, "OK"}
+
+    commands = [
+      zadd: [owned, 1, "member"],
+      get: owned,
+      zincrby: [owned, -1, "member"],
+      zrem: [owned, "member"]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_writes: true)
+
+    assert {:ok, [add, {:ok, "not-a-sorted-set"}, increment, remove]} = Query.pipe_results(vectors)
+
+    for reply <- [add, increment, remove] do
+      assert {:error, "WRONGTYPE " <> _message} = reply
+    end
+
+    assert Query.get(owned) == {:ok, "not-a-sorted-set"}
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end

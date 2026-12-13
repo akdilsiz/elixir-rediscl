@@ -696,6 +696,138 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "ordered sorted-set writes preserve raw bytes, order, and repeats" do
+    key = <<255, 0, 128>>
+    member = <<128, 0, 255>>
+
+    commands = [
+      zadd: [key, -7, member],
+      zincrby: [key, -2, member],
+      zincrby: [key, -2, member],
+      zadd: [key, 0, ""],
+      zincrby: [key, 0, ""],
+      zrem: [key, member],
+      zadd: ["", 1, ""],
+      zincrby: ["", 0, member],
+      zrem: ["", ""],
+      zrem: [key, member]
+    ]
+
+    assert build_ordered(commands, sorted_set_writes: true) == [
+             ["ZADD", key, -7, member],
+             ["ZINCRBY", key, -2, member],
+             ["ZINCRBY", key, -2, member],
+             ["ZADD", key, 0, ""],
+             ["ZINCRBY", key, 0, ""],
+             ["ZREM", key, member],
+             ["ZADD", "", 1, ""],
+             ["ZINCRBY", "", 0, member],
+             ["ZREM", "", ""],
+             ["ZREM", key, member]
+           ]
+  end
+
+  test "sorted-set writes are opt-in and independent of the older options" do
+    commands = [zadd: ["k", 1, "a"], zincrby: ["k", -1, "a"], zrem: ["k", "a"]]
+
+    old_commands = [
+      scard: "k",
+      smembers: "k",
+      zscore: ["k", "a"],
+      zrange: ["k", 0, -1],
+      zrangebyscore: ["k", "-inf", "+inf"],
+      srandmember: "k",
+      sadd: ["k", "a"]
+    ]
+
+    old_opts = [
+      cardinality: true,
+      set_reads: true,
+      sorted_set_reads: true,
+      sorted_set_ranges: true,
+      sorted_set_by_score_lex: true,
+      set_sampling_and_scans: true,
+      set_writes: true
+    ]
+
+    opts = [{:sorted_set_writes, true} | old_opts]
+
+    expected = [
+      ["ZADD", "k", 1, "a"],
+      ["ZINCRBY", "k", -1, "a"],
+      ["ZREM", "k", "a"],
+      ["SCARD", "k"],
+      ["SMEMBERS", "k"],
+      ["ZSCORE", "k", "a"],
+      ["ZRANGE", "k", 0, -1],
+      ["ZRANGEBYSCORE", "k", "-inf", "+inf"],
+      ["SRANDMEMBER", "k"],
+      ["SADD", "k", "a"]
+    ]
+
+    for flags <- [opts, Enum.reverse(opts)] do
+      assert build_ordered(commands ++ old_commands, flags) == expected
+    end
+
+    for command <- old_commands do
+      assert_raise FunctionClauseError, fn ->
+        build_ordered([command], sorted_set_writes: true)
+      end
+    end
+
+    for {name, args} = command <- commands do
+      assert_raise FunctionClauseError, fn ->
+        Macro.expand_once(quote(do: begin(unquote([command]))), __ENV__)
+      end
+
+      assert_raise FunctionClauseError, fn -> build([command]) end
+      assert_raise FunctionClauseError, fn -> build(name, args) end
+      assert_raise FunctionClauseError, fn -> build_ordered([command]) end
+
+      for flags <- [[sorted_set_writes: false], old_opts, old_opts ++ [sorted_set_writes: false]] do
+        assert_raise FunctionClauseError, fn -> build_ordered([command], flags) end
+      end
+    end
+  end
+
+  test "rejects malformed sorted-set write arguments" do
+    invalid_scored_args = [
+      "k",
+      ["k", 1],
+      ["k", 1, "a", "b"],
+      ["k", 1, "a" | :tail],
+      [:k, 1, "a"],
+      [[?k], 1, "a"],
+      ["k", 1.0, "a"],
+      ["k", "1", "a"],
+      ["k", :one, "a"],
+      ["k", 1, :a],
+      ["k", 1, ["a"]]
+    ]
+
+    for name <- [:zadd, :zincrby], args <- invalid_scored_args do
+      assert_raise ArgumentError, fn -> build_ordered([{name, args}], sorted_set_writes: true) end
+    end
+
+    for args <- ["k", ["k"], ["k", "a", "b"], ["k", "a" | :tail], [:k, "a"], ["k", ["a"]]] do
+      assert_raise ArgumentError, fn -> build_ordered([zrem: args], sorted_set_writes: true) end
+    end
+  end
+
+  test "rejects invalid sorted-set write opt-in options" do
+    commands = [zadd: ["k", 1, "a"]]
+
+    for opts <- [
+          [sorted_set_writes: :yes],
+          [sorted_set_writes: true, sorted_set_writes: false],
+          [sorted_set_writes: true, set_writes: :yes],
+          [sorted_set_writes: true, unknown: true],
+          %{sorted_set_writes: true}
+        ] do
+      assert_raise ArgumentError, fn -> build_ordered(commands, opts) end
+    end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
