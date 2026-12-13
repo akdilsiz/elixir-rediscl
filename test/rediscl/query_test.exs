@@ -712,6 +712,124 @@ defmodule Rediscl.QueryTest do
     assert Query.get(owned) == {:ok, "not-a-sorted-set"}
   end
 
+  test "ordered ZREMRANGEBYRANK removes shifted ranks and accepts negative indices" do
+    owned = key("ordered-zremrangebyrank")
+
+    for {score, member} <- [{-5, "a"}, {-2, "b"}, {1, "c"}, {4, "d"}, {8, "e"}, {10, "f"}] do
+      assert Query.zadd(owned, score, member) == {:ok, "1"}
+    end
+
+    commands = [
+      zremrangebyrank: [owned, 1, 1],
+      zremrangebyrank: [owned, 1, 1],
+      zremrangebyrank: [owned, -1, -1],
+      zremrangebyrank: [owned, 9, 10]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_range_removals: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [ok: "1", ok: "1", ok: "1", ok: "0"]}
+    assert Query.zrange(owned, 0, -1) == {:ok, ["a", "d", "e"]}
+    assert Query.zscore(owned, "a") == {:ok, "-5"}
+    assert Query.zscore(owned, "d") == {:ok, "4"}
+    assert Query.zscore(owned, "e") == {:ok, "8"}
+    assert Query.zscore(owned, "c") == {:error, :undefined}
+  end
+
+  test "ordered ZREMRANGEBYSCORE handles open and infinite bounds" do
+    owned = key("ordered-zremrangebyscore")
+
+    for {score, member} <- [
+          {-8, "low"},
+          {-2, "lower-edge"},
+          {0, "middle"},
+          {3, "upper-edge"},
+          {9, "high"}
+        ] do
+      assert Query.zadd(owned, score, member) == {:ok, "1"}
+    end
+
+    commands = [
+      zremrangebyscore: [owned, "-inf", "(-2"],
+      zremrangebyscore: [owned, "(3", "+inf"],
+      zremrangebyscore: [owned, 0, 0],
+      zremrangebyscore: [owned, "-inf", "(-2"]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_range_removals: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [ok: "1", ok: "1", ok: "1", ok: "0"]}
+    assert Query.zrange(owned, 0, -1) == {:ok, ["lower-edge", "upper-edge"]}
+    assert Query.zscore(owned, "lower-edge") == {:ok, "-2"}
+    assert Query.zscore(owned, "upper-edge") == {:ok, "3"}
+    assert Query.zscore(owned, "middle") == {:error, :undefined}
+  end
+
+  test "ordered ZREMRANGEBYLEX removes equal-score members within raw bounds" do
+    owned = key("ordered-zremrangebylex")
+    raw = <<128, 0, 255>>
+    after_raw = raw <> <<0>>
+    edge = <<255>>
+
+    for member <- ["a", "b", raw, after_raw, edge] do
+      assert Query.zadd(owned, 6, member) == {:ok, "1"}
+    end
+
+    commands = [
+      zremrangebylex: [owned, "[b", "(" <> raw],
+      zremrangebylex: [owned, "(" <> raw, "(" <> edge],
+      zremrangebylex: [owned, "[b", "(" <> raw]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_range_removals: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [ok: "1", ok: "1", ok: "0"]}
+    assert Query.zrange(owned, 0, -1) == {:ok, ["a", raw, edge]}
+    assert Query.zscore(owned, "a") == {:ok, "6"}
+    assert Query.zscore(owned, raw) == {:ok, "6"}
+    assert Query.zscore(owned, edge) == {:ok, "6"}
+    assert Query.zscore(owned, after_raw) == {:error, :undefined}
+  end
+
+  test "ordered sorted-set range removals return zero for a missing key" do
+    owned = key("ordered-sorted-set-range-removals-missing")
+    assert Query.exists(owned) == {:ok, "0"}
+
+    commands = [
+      zremrangebyrank: [owned, 0, -1],
+      zremrangebyscore: [owned, "-inf", "+inf"],
+      zremrangebylex: [owned, "-", "+"]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_range_removals: true)
+
+    assert Query.pipe_results(vectors) == {:ok, [ok: "0", ok: "0", ok: "0"]}
+    assert Query.exists(owned) == {:ok, "0"}
+    assert Query.zrange(owned, 0, -1) == {:ok, []}
+    assert Query.zscore(owned, "missing") == {:error, :undefined}
+  end
+
+  test "ordered sorted-set range removals label WRONGTYPE replies in place" do
+    owned = key("ordered-sorted-set-range-removals-wrong-type")
+    assert Query.set(owned, "not-a-sorted-set") == {:ok, "OK"}
+    error = {:error, "WRONGTYPE Operation against a key holding the wrong kind of value"}
+
+    commands = [
+      zremrangebyrank: [owned, 0, -1],
+      get: owned,
+      zremrangebyscore: [owned, "-inf", "+inf"],
+      zremrangebylex: [owned, "-", "+"],
+      get: owned
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_range_removals: true)
+
+    assert Query.pipe_results(vectors) ==
+             {:ok, [error, {:ok, "not-a-sorted-set"}, error, error, {:ok, "not-a-sorted-set"}]}
+
+    assert Query.get(owned) == {:ok, "not-a-sorted-set"}
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end

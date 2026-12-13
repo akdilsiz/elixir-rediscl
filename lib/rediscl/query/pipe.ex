@@ -200,10 +200,28 @@ defmodule Rediscl.Query.Pipe do
         sorted_set_writes: true
       )
 
+  Set `sorted_set_range_removals: true` to remove members by range. Neither
+  `sorted_set_writes` nor `sorted_set_ranges` enables these commands.
+  ZREMRANGEBYRANK takes `[key, start, stop]` with integer indexes, including
+  negative ones. ZREMRANGEBYSCORE takes `[key, min, max]` with integer or
+  binary bounds (including exclusive and infinite bounds). ZREMRANGEBYLEX
+  takes binary bounds and assumes equal scores. The server checks the syntax.
+
+      Rediscl.Query.Pipe.build_ordered(
+        [
+          zremrangebyrank: ["scores", -1, -1],
+          zremrangebyscore: ["scores", "(10", 11],
+          zremrangebylex: ["scores", "[alice", "[alice"]
+        ],
+        sorted_set_range_removals: true
+      )
+
   This only builds commands; it does not send them. When executed, SPOP
   removes and returns random members. If a write reply is lost, do not
   retry automatically: the server may already have applied the write.
   In particular, retrying ZINCRBY can apply the increment twice.
+  Range removals delete matching members when executed. Retrying
+  ZREMRANGEBYRANK can delete different members because ranks shift.
   """
   @spec build_ordered(keyword(), keyword()) :: [list()]
   def build_ordered(pipes, opts) when is_list(pipes) do
@@ -213,6 +231,7 @@ defmodule Rediscl.Query.Pipe do
     set_writes = Map.get(flags, :set_writes, false)
     sorted_set_reads = Map.get(flags, :sorted_set_reads, false)
     sorted_set_writes = Map.get(flags, :sorted_set_writes, false)
+    sorted_set_range_removals = Map.get(flags, :sorted_set_range_removals, false)
     sorted_set_ranges = Map.get(flags, :sorted_set_ranges, false)
     sorted_set_by_score_lex = Map.get(flags, :sorted_set_by_score_lex, false)
     set_sampling_and_scans = Map.get(flags, :set_sampling_and_scans, false)
@@ -298,6 +317,11 @@ defmodule Rediscl.Query.Pipe do
           raise ArgumentError, "zrem requires [binary_key, binary_member]"
 
         {name, args}
+        when sorted_set_range_removals and
+               name in [:zremrangebyrank, :zremrangebyscore, :zremrangebylex] ->
+          build_sorted_set_range_removal(name, args)
+
+        {name, args}
         when sorted_set_ranges and name in [:zrange, :zrevrange, :zcount, :zlexcount] ->
           build_sorted_set_range(name, args)
 
@@ -330,6 +354,22 @@ defmodule Rediscl.Query.Pipe do
   defp valid_set_members?([member]) when is_binary(member), do: true
   defp valid_set_members?([member | rest]) when is_binary(member), do: valid_set_members?(rest)
   defp valid_set_members?(_), do: false
+
+  defp build_sorted_set_range_removal(:zremrangebyrank, [key, start, stop])
+       when is_binary(key) and is_integer(start) and is_integer(stop),
+       do: zremrangebyrank(key, start, stop)
+
+  defp build_sorted_set_range_removal(:zremrangebyscore, [key, min, max])
+       when is_binary(key) and (is_integer(min) or is_binary(min)) and
+              (is_integer(max) or is_binary(max)),
+       do: zremrangebyscore(key, min, max)
+
+  defp build_sorted_set_range_removal(:zremrangebylex, [key, min, max])
+       when is_binary(key) and is_binary(min) and is_binary(max),
+       do: zremrangebylex(key, min, max)
+
+  defp build_sorted_set_range_removal(_, _),
+    do: raise(ArgumentError, "invalid ordered sorted set range removal command")
 
   defp build_sorted_set_range(:zrange, [key, first, last])
        when is_binary(key) and is_integer(first) and is_integer(last),
@@ -412,7 +452,8 @@ defmodule Rediscl.Query.Pipe do
     :sorted_set_by_score_lex,
     :set_sampling_and_scans,
     :set_writes,
-    :sorted_set_writes
+    :sorted_set_writes,
+    :sorted_set_range_removals
   ]
 
   defp ordered_flags!(opts) do
@@ -425,6 +466,12 @@ defmodule Rediscl.Query.Pipe do
 
       _, _ ->
         cond do
+          Keyword.has_key?(opts, :sorted_set_range_removals) ->
+            raise ArgumentError,
+                  "expected unique :cardinality, :set_reads, :sorted_set_reads, " <>
+                    ":sorted_set_ranges, :sorted_set_by_score_lex, :set_sampling_and_scans, " <>
+                    ":set_writes, :sorted_set_writes and :sorted_set_range_removals boolean options"
+
           Keyword.has_key?(opts, :sorted_set_writes) ->
             raise ArgumentError,
                   "expected unique :cardinality, :set_reads, :sorted_set_reads, " <>

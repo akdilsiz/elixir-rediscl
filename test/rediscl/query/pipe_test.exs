@@ -828,6 +828,147 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "ordered sorted-set range removals preserve bytes, order, and repeats" do
+    key = <<255, 0, 128>>
+    bound = <<?[, 128, 0, 255>>
+
+    commands = [
+      zremrangebyrank: [key, -3, -1],
+      zremrangebyscore: [key, "-inf", "(1.5"],
+      zremrangebylex: [key, bound, "+"],
+      zremrangebyrank: [key, -3, -1],
+      zremrangebyscore: [key, -4, "+inf"],
+      zremrangebyscore: [key, "(2", 7],
+      zremrangebyscore: [key, -9, 0],
+      zremrangebylex: ["", "-", "(z"],
+      zremrangebyscore: [key, "not-a-score", ""],
+      zremrangebylex: [key, bound, "+"]
+    ]
+
+    assert build_ordered(commands, sorted_set_range_removals: true) == [
+             ["ZREMRANGEBYRANK", key, -3, -1],
+             ["ZREMRANGEBYSCORE", key, "-inf", "(1.5"],
+             ["ZREMRANGEBYLEX", key, bound, "+"],
+             ["ZREMRANGEBYRANK", key, -3, -1],
+             ["ZREMRANGEBYSCORE", key, -4, "+inf"],
+             ["ZREMRANGEBYSCORE", key, "(2", 7],
+             ["ZREMRANGEBYSCORE", key, -9, 0],
+             ["ZREMRANGEBYLEX", "", "-", "(z"],
+             ["ZREMRANGEBYSCORE", key, "not-a-score", ""],
+             ["ZREMRANGEBYLEX", key, bound, "+"]
+           ]
+  end
+
+  test "sorted-set range removals are opt-in and independent of the older options" do
+    commands = [
+      zremrangebyrank: ["k", 0, -1],
+      zremrangebyscore: ["k", 0, 1],
+      zremrangebylex: ["k", "-", "+"]
+    ]
+
+    old_commands = [
+      scard: "k",
+      smembers: "k",
+      zscore: ["k", "a"],
+      zrange: ["k", 0, -1],
+      zrangebyscore: ["k", "-inf", "+inf"],
+      srandmember: "k",
+      sadd: ["k", "a"],
+      zrem: ["k", "a"]
+    ]
+
+    old_opts = [
+      cardinality: true,
+      set_reads: true,
+      sorted_set_reads: true,
+      sorted_set_ranges: true,
+      sorted_set_by_score_lex: true,
+      set_sampling_and_scans: true,
+      set_writes: true,
+      sorted_set_writes: true
+    ]
+
+    enabled = [sorted_set_range_removals: true] ++ old_opts
+    disabled = [sorted_set_range_removals: false]
+
+    expected = [
+      ["ZREMRANGEBYRANK", "k", 0, -1],
+      ["ZREMRANGEBYSCORE", "k", 0, 1],
+      ["ZREMRANGEBYLEX", "k", "-", "+"],
+      ["SCARD", "k"],
+      ["SMEMBERS", "k"],
+      ["ZSCORE", "k", "a"],
+      ["ZRANGE", "k", 0, -1],
+      ["ZRANGEBYSCORE", "k", "-inf", "+inf"],
+      ["SRANDMEMBER", "k"],
+      ["SADD", "k", "a"],
+      ["ZREM", "k", "a"]
+    ]
+
+    for opts <- [enabled, Enum.reverse(enabled)] do
+      assert build_ordered(commands ++ old_commands, opts) == expected
+    end
+
+    for command <- old_commands do
+      assert_raise FunctionClauseError, fn ->
+        build_ordered([command], sorted_set_range_removals: true)
+      end
+    end
+
+    for {name, args} = command <- commands do
+      assert_raise FunctionClauseError, fn ->
+        Macro.expand_once(quote(do: begin(unquote([command]))), __ENV__)
+      end
+
+      assert_raise FunctionClauseError, fn -> build([command]) end
+      assert_raise FunctionClauseError, fn -> build(name, args) end
+      assert_raise FunctionClauseError, fn -> build_ordered([command]) end
+
+      for opts <- [disabled, old_opts, old_opts ++ disabled] do
+        assert_raise FunctionClauseError, fn -> build_ordered([command], opts) end
+      end
+    end
+  end
+
+  test "rejects malformed sorted-set range removal arguments" do
+    for {name, lower, upper, invalid_bounds} <- [
+          {:zremrangebyrank, -1, 0, ["-1", 1.0, :one]},
+          {:zremrangebyscore, "-inf", "+inf", [1.0, :one, [?1]]},
+          {:zremrangebylex, "-", "+", [0, 1.0, :one, [?a]]}
+        ] do
+      wrong_bounds = Enum.flat_map(invalid_bounds, &[["k", &1, upper], ["k", lower, &1]])
+
+      for args <-
+            [
+              "k",
+              ["k", lower],
+              ["k", lower, upper, "extra"],
+              ["k", lower, upper | :tail],
+              [:k, lower, upper],
+              [["k", "other"], lower, upper]
+            ] ++ wrong_bounds do
+        assert_raise ArgumentError, fn ->
+          build_ordered([{name, args}], sorted_set_range_removals: true)
+        end
+      end
+    end
+  end
+
+  test "rejects invalid sorted-set range removal opt-in options" do
+    commands = [zremrangebyrank: ["k", 0, -1]]
+
+    for opts <- [
+          [sorted_set_range_removals: :yes],
+          [sorted_set_range_removals: true, sorted_set_range_removals: false],
+          [sorted_set_range_removals: true, sorted_set_ranges: :yes],
+          [sorted_set_range_removals: true, sorted_set_writes: :yes],
+          [sorted_set_range_removals: true, unknown: true],
+          %{sorted_set_range_removals: true}
+        ] do
+      assert_raise ArgumentError, fn -> build_ordered(commands, opts) end
+    end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
