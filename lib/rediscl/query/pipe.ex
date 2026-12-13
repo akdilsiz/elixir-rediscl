@@ -159,29 +159,58 @@ defmodule Rediscl.Query.Pipe do
   Builds commands in order, preserving duplicates.
 
   Set `cardinality: true` to enable SCARD and ZCARD with binary keys.
-  An empty option list or `cardinality: false` delegates to `build_ordered/1`.
+  Set `set_reads: true` for `smembers: key` and `sismember: [key, member]`.
+  Keys and members must be binaries. Both options are off by default.
   """
   @spec build_ordered(keyword(), keyword()) :: [list()]
-  def build_ordered(pipes, []) when is_list(pipes),
-    do: build_ordered(pipes)
+  def build_ordered(pipes, opts) when is_list(pipes) do
+    {cardinality, set_reads} =
+      case opts do
+        [] -> {false, false}
+        [cardinality: c] when is_boolean(c) -> {c, false}
+        [set_reads: s] when is_boolean(s) -> {false, s}
+        [cardinality: c, set_reads: s] when is_boolean(c) and is_boolean(s) -> {c, s}
+        [set_reads: s, cardinality: c] when is_boolean(c) and is_boolean(s) -> {c, s}
+        _ -> invalid_ordered_options!(opts)
+      end
 
-  def build_ordered(pipes, [cardinality: false]) when is_list(pipes),
-    do: build_ordered(pipes)
+    if cardinality or set_reads do
+      Enum.map(pipes, fn
+        {:scard, key} when cardinality and is_binary(key) ->
+          scard(key)
 
-  def build_ordered(pipes, [cardinality: true]) when is_list(pipes) do
-    Enum.map(pipes, fn
-      {:scard, key} when is_binary(key) -> scard(key)
-      {:zcard, key} when is_binary(key) -> zcard(key)
+        {:zcard, key} when cardinality and is_binary(key) ->
+          zcard(key)
 
-      {op, _key} when op in [:scard, :zcard] ->
-        raise ArgumentError, "scard and zcard require a binary key"
+        {cmd, _} when cardinality and cmd in [:scard, :zcard] ->
+          raise ArgumentError, "scard and zcard require a binary key"
 
-      command -> build_ordered_command(command)
-    end)
+        {:smembers, key} when set_reads and is_binary(key) ->
+          smembers(key)
+
+        {:smembers, _} when set_reads ->
+          raise ArgumentError, "smembers requires a binary key"
+
+        {:sismember, [key, member]} when set_reads and is_binary(key) and is_binary(member) ->
+          sismember(key, member)
+
+        {:sismember, _} when set_reads ->
+          raise ArgumentError, "sismember requires [binary_key, binary_member]"
+
+        command ->
+          build_ordered_command(command)
+      end)
+    else
+      build_ordered(pipes)
+    end
   end
 
-  def build_ordered(pipes, _opts) when is_list(pipes) do
-    raise ArgumentError, "expected only the :cardinality boolean option"
+  defp invalid_ordered_options!(opts) do
+    if Keyword.keyword?(opts) and Keyword.has_key?(opts, :set_reads) do
+      raise ArgumentError, "expected unique :cardinality and :set_reads boolean options"
+    else
+      raise ArgumentError, "expected only the :cardinality boolean option"
+    end
   end
 
   @doc ""
