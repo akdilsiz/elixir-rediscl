@@ -109,6 +109,37 @@ defmodule Rediscl.Work do
     )
   end
 
+  @doc false
+  @spec try_perform(:query | :query_pipe, list(), integer() | nil) :: term()
+  def try_perform(command, args, deadline)
+      when command in [:query, :query_pipe] and (is_nil(deadline) or is_integer(deadline)) do
+    timeout = remaining(deadline, @checkout_timeout)
+
+    if is_integer(deadline) and timeout == 0 do
+      {:error, :deadline_exceeded}
+    else
+      case :poolboy.checkout(Rediscl, false, timeout) do
+        :full ->
+          {:error, :busy}
+
+        worker when is_pid(worker) ->
+          try do
+            call = %{command: command, params: args}
+
+            if is_nil(deadline),
+              do: GenServer.call(worker, call, @command_timeout),
+              else: call_before(worker, call, deadline)
+          after
+            :poolboy.checkin(Rediscl, worker)
+          end
+      end
+    end
+  end
+
+  def try_perform(_, _, deadline) when not is_nil(deadline) and not is_integer(deadline) do
+    raise ArgumentError, "deadline must be an absolute monotonic timestamp in milliseconds"
+  end
+
   defp remaining(nil, limit), do: limit
 
   defp remaining(deadline, limit) when is_integer(deadline) do
