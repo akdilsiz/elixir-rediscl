@@ -445,17 +445,27 @@ defmodule Rediscl.Query do
     do: query(Api.zincrby(key, increment, value, opts), opts)
 
   @doc """
-  Intersects multiple sorted sets and returns the resulting sorted set.
+  Returns the members common to all the sorted sets.
+
+  By default, scores are added for each member. The list contains only
+  members, not scores, in order of increasing total score. Ties are broken
+  by comparing member bytes in lexicographic order.
+
+  A missing key counts as an empty set, so the result is `{:ok, []}`.
+  Sends one `ZINTER` command directly to a standalone server without Cluster routing.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key1", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key2", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key2", 2, "value2")
-      {:ok, "1"}
-      iex> Rediscl.Query.zinter(["key1", "key2"])
-      {:ok, ["value1"]}
+
+  Suppose the two sorted sets have these scores:
+
+    * `A`: `"a"` (1), `"c"` (2), `"b"` (3), `"x"` (4)
+    * `B`: `"b"` (2), `"c"` (3), `"y"` (6), `"a"` (7)
+
+  `"a"` comes first in `A` but last by total score (1 + 7 = 8).
+  `"b"` and `"c"` both total 5, so `"b"` comes first in byte order.
+  Neither `"x"` nor `"y"` appears in both sets.
+
+      Rediscl.Query.zinter(["A", "B"]) # => {:ok, ["b", "c", "a"]}
   """
   def zinter(keys, opts \\ []),
     do: query(Api.zinter(keys, opts), opts)
@@ -695,17 +705,28 @@ defmodule Rediscl.Query do
     do: query(Api.zscore(key, value, opts), opts)
 
   @doc """
-  Adds multiple sorted sets and returns the resulting sorted set.
+  Returns each distinct member found in any of the sorted sets.
+
+  By default, scores are added for each member. The list contains only
+  members, not scores, in order of increasing total score. Ties are broken
+  by comparing member bytes in lexicographic order.
+
+  Missing keys contribute no members. If all keys are missing, the result
+  is `{:ok, []}`.
+  Sends one `ZUNION` command directly to a standalone server without Cluster routing.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key1", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key2", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key2", 2, "value2")
-      {:ok, "1"}
-      iex> Rediscl.Query.zunion(["key1", "key2"])
-      {:ok, ["value1", "value2"]}
+
+  Suppose the two sorted sets have these scores:
+
+    * `A`: `"a"` (1), `"c"` (2), `"b"` (3), `"x"` (4)
+    * `B`: `"b"` (2), `"c"` (3), `"y"` (6), `"a"` (7)
+
+  `"a"` comes first in `A` but last by total score (1 + 7 = 8).
+  `"b"` and `"c"` both total 5, so `"b"` comes first in byte order.
+  `"x"` and `"y"` each occur in only one set and keep their scores of 4 and 6.
+
+      Rediscl.Query.zunion(["A", "B"]) # => {:ok, ["x", "b", "c", "y", "a"]}
   """
   def zunion(keys, opts \\ []),
     do: query(Api.zunion(keys, opts), opts)

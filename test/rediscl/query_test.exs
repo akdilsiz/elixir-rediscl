@@ -2719,6 +2719,73 @@ defmodule Rediscl.QueryTest do
     assert {:ok, ["value1", "value2"]} == zunion
   end
 
+  test "direct ZINTER returns only common members in summed-score and byte order" do
+    [{left, left_entries}, {right, right_entries}] = sorted_set_sources()
+
+    assert {:ok, ["z", "B", "a"]} = Query.zinter([left, right])
+    assert_sorted_set(left, left_entries)
+    assert_sorted_set(right, right_entries)
+  end
+
+  test "direct ZUNION returns all members in summed-score and byte order" do
+    [{left, left_entries}, {right, right_entries}] = sorted_set_sources()
+
+    assert {:ok, ["z", "left-only", "B", "a", "right-only"]} = Query.zunion([left, right])
+    assert_sorted_set(left, left_entries)
+    assert_sorted_set(right, right_entries)
+  end
+
+  test "direct ZINTER and ZUNION treat a missing key as an empty sorted set" do
+    source = key("sorted-set-present")
+    missing = key("sorted-set-missing")
+    assert {:ok, "1"} = Query.zadd(source, -2, "kept")
+
+    assert {:ok, []} = Query.zinter([source, missing])
+    assert_sorted_set(source, [{"kept", -2}])
+    assert {:ok, "0"} = Query.exists(missing)
+
+    assert {:ok, ["kept"]} = Query.zunion([missing, source])
+    assert_sorted_set(source, [{"kept", -2}])
+    assert {:ok, "0"} = Query.exists(missing)
+  end
+
+  test "direct ZINTER and ZUNION reject a wrong type without changing either source" do
+    source = key("sorted-set-present")
+    wrong = key("sorted-set-string")
+    assert {:ok, "1"} = Query.zadd(source, -2, "kept")
+    assert {:ok, "OK"} = Query.set(wrong, "not-a-sorted-set")
+
+    assert {:error, "WRONGTYPE" <> _} = Query.zinter([source, wrong])
+    assert_sorted_set(source, [{"kept", -2}])
+    assert {:ok, "not-a-sorted-set"} = Query.get(wrong)
+
+    assert {:error, "WRONGTYPE" <> _} = Query.zunion([source, wrong])
+    assert_sorted_set(source, [{"kept", -2}])
+    assert {:ok, "not-a-sorted-set"} = Query.get(wrong)
+  end
+
+  defp sorted_set_sources do
+    # Each source is listed in its own score order; shared sums are z=-7, B=2, a=2.
+    sources = [
+      {key("sorted-set-left"), [{"left-only", -4}, {"a", -3}, {"z", -2}, {"B", 8}]},
+      {key("sorted-set-right"), [{"B", -6}, {"z", -5}, {"right-only", 3}, {"a", 5}]}
+    ]
+
+    for {source, entries} <- sources, {member, score} <- entries do
+      assert {:ok, "1"} = Query.zadd(source, score, member)
+    end
+
+    sources
+  end
+
+  defp assert_sorted_set(source, entries) do
+    assert {:ok, Enum.map(entries, &elem(&1, 0))} == Query.zrange(source, 0, -1)
+
+    for {member, score} <- entries do
+      assert {:ok, Integer.to_string(score)} == Query.zscore(source, member)
+    end
+  end
+
   test "zunionstore/2 with given keys" do
     {:ok, "1"} = Query.zadd(key("keyzzz:1"), 1, "value1")
     {:ok, "1"} = Query.zadd(key("keyzzz:2"), 1, "value1")
