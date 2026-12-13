@@ -6,7 +6,400 @@ defmodule RedisclTest do
     assert :ok
   end
 
+  alias Rediscl.Connection
   alias Rediscl.Work
+
+  defp isolated_deadline, do: [deadline: System.monotonic_time(:millisecond) + 5_000]
+
+  defp start_isolated_supervisor do
+    start_supervised!(
+      {DynamicSupervisor,
+       name: Rediscl.Connection.Supervisor, strategy: :one_for_one, max_children: 1}
+    )
+  end
+
+  test "rejects malformed deadlines before attempting a checkout" do
+    [deadline: deadline] = isolated_deadline()
+
+    for opts <- [[], [deadline: nil], [deadline: 1.0], [deadline: deadline, deadline: deadline]] do
+      assert_raise ArgumentError, fn ->
+        Connection.with_isolated(opts, fn _ -> flunk("callback ran") end)
+      end
+    end
+  end
+
+  test "does not enter disabled or expired scopes" do
+    assert {:error, :disabled} =
+             Connection.with_isolated(isolated_deadline(), fn _ -> flunk("callback ran") end)
+
+    start_isolated_supervisor()
+    expired = System.monotonic_time(:millisecond) - 1
+
+    assert {:error, :deadline_exceeded} =
+             Connection.with_isolated([deadline: expired], fn _ -> flunk("callback ran") end)
+  end
+
+  for {op, reply, expected} <- [
+        {:ping, {:ok, "PONG"}, {:error, :connection_failed}},
+        {:client_id, {:ok, "42"}, {:error, :deadline_exceeded}}
+      ] do
+    test "#{op} rejects a reply after the command budget while the scope is open" do
+      tag = make_ref()
+
+      {driver, monitor} =
+        spawn_monitor(fn ->
+          receive do
+            :stop -> :ok
+          after
+            60_000 -> :ok
+          end
+        end)
+
+      try do
+        now = System.monotonic_time(:millisecond)
+
+        state = %{
+          op: unquote(op),
+          from: {self(), tag},
+          driver: driver,
+          until: now - 1,
+          deadline: now + 60_000
+        }
+
+        expected = unquote(expected)
+
+        assert {:noreply, %{op: :closing, from: nil}} =
+                 Rediscl.Connection.Owner.handle_info({:response, unquote(reply)}, state)
+
+        assert_receive {^tag, ^expected}, 1_000
+        assert_receive {:DOWN, ^monitor, :process, ^driver, :killed}, 1_000
+      after
+        Process.exit(driver, :kill)
+        Process.demonitor(monitor, [:flush])
+      end
+    end
+  end
+
+  test "a rejected name closes the scope and returns its slot" do
+    start_isolated_supervisor()
+    test_pid = self()
+    tag = make_ref()
+    invalid_name = "invalid name"
+
+    result =
+      Connection.with_isolated(isolated_deadline(), fn conn ->
+        assert {:error, {:redis, message}} = Connection.set_name(conn, invalid_name)
+        assert is_binary(message) and byte_size(message) > 0
+        send(test_pid, {tag, message})
+        assert Connection.get_name(conn) == {:error, :closed}
+        :ignored
+      end)
+
+    assert_received {^tag, message}
+    assert result == {:error, {:redis, message}}
+
+    assert {:ok, :fresh} =
+             Connection.with_isolated(isolated_deadline(), fn next ->
+               assert {:ok, nil} = Connection.get_name(next)
+               :fresh
+             end)
+  end
+
+  for {name, op, event, deadline_offset, reason} <- [
+        {"a malformed PING reply", :ping, {:response, {:ok, "not PONG"}}, 5_000,
+         :connection_failed},
+        {"an unrecognized command result", :get_name, {:response, {:error, :lost_command}},
+         5_000, :outcome_unknown},
+        {"a reply reporting no connection", :get_name, {:response, {:error, :no_connection}},
+         5_000, :closed},
+        {"a deadline while waiting for a connection", :connecting, :timeout, -1,
+         :deadline_exceeded},
+        {"a timeout after sending a command", :get_name, :timeout, -1, :outcome_unknown},
+        {"a late reply reporting no connection", :get_name,
+         {:response, {:error, :no_connection}}, -1, :closed}
+      ] do
+    test "the owner finishes on #{name}" do
+      {driver, observer} = isolated_callback_dummy()
+      tag = make_ref()
+      event = unquote(Macro.escape(event))
+      reason = unquote(reason)
+
+      state =
+        isolated_callback_state(driver, unquote(op), {self(), tag}, unquote(deadline_offset))
+
+      assert {:noreply, %{op: :closing, from: nil}} =
+               Rediscl.Connection.Owner.handle_info(event, state)
+
+      assert_received {^tag, {:error, ^reason}}
+      assert_receive {:DOWN, ^observer, :process, ^driver, :killed}, 1_000
+    end
+  end
+
+  test "invalid calls leave a ready owner unchanged" do
+    {driver, _observer} = isolated_callback_dummy()
+    state = isolated_callback_state(driver, :ready, nil, 5_000)
+
+    for request <- [{make_ref(), :close}, :malformed, {state.token, :unsupported}] do
+      tag = make_ref()
+
+      assert {:noreply, ^state, timeout} =
+               Rediscl.Connection.Owner.handle_call(request, {self(), tag}, state)
+
+      assert is_integer(timeout) and timeout > 0
+      assert_received {^tag, {:error, :closed}}
+      assert Process.alive?(driver)
+    end
+  end
+
+  test "a close that cannot stop the dummy reports close failure" do
+    {driver, observer} = isolated_callback_dummy()
+    state = isolated_callback_state(driver, :ready, nil, 5_000)
+    tag = make_ref()
+
+    assert {:noreply, %{op: :closing, from: nil}} =
+             Rediscl.Connection.Owner.handle_call({state.token, :close}, {self(), tag}, state)
+
+    assert_received {^tag, {:error, :close_failed}}
+    assert_receive {:DOWN, ^observer, :process, ^driver, :killed}, 1_000
+  end
+
+  test "owner termination consumes its own monitor notification" do
+    {driver, observer} = isolated_callback_dummy()
+    driver_ref = Process.monitor(driver)
+
+    assert :ok =
+             Rediscl.Connection.Owner.terminate(:normal, %{driver: driver, driver_ref: driver_ref})
+
+    assert_receive {:DOWN, ^observer, :process, ^driver, :killed}, 1_000
+    refute_received {:DOWN, ^driver_ref, :process, ^driver, _}
+  end
+
+  defp isolated_callback_state(driver, op, from, deadline_offset) do
+    now = System.monotonic_time(:millisecond)
+    deadline = now + deadline_offset
+
+    %{
+      driver: driver,
+      op: op,
+      from: from,
+      until: deadline,
+      deadline: deadline,
+      token: make_ref(),
+      caller: self()
+    }
+  end
+
+  defp isolated_callback_dummy do
+    test_pid = self()
+
+    spawn_monitor(fn ->
+      ref = Process.monitor(test_pid)
+
+      receive do
+        {:DOWN, ^ref, :process, ^test_pid, _} -> :ok
+      end
+    end)
+  end
+
+  test "owns one fresh socket per scope and rejects a second checkout" do
+    start_isolated_supervisor()
+    owner = self()
+    entered = make_ref()
+
+    assert {:ok, {conn, id}} =
+             Connection.with_isolated(isolated_deadline(), fn conn ->
+               assert self() == owner
+               send(owner, entered)
+               assert {:ok, id} = Connection.client_id(conn)
+               assert is_binary(id)
+               assert {:ok, nil} = Connection.get_name(conn)
+
+               assert {:error, :busy} =
+                        Connection.with_isolated(isolated_deadline(), fn _ ->
+                          flunk("callback ran")
+                        end)
+
+               other = Task.async(fn -> Connection.set_name(conn, "rediscl-non-owner") end)
+               assert Task.await(other, 2_000) == {:error, :not_owner}
+               assert {:ok, nil} = Connection.get_name(conn)
+               assert {:ok, "OK"} = Connection.set_name(conn, "rediscl-isolated-test")
+               assert {:ok, "rediscl-isolated-test"} = Connection.get_name(conn)
+               {conn, id}
+             end)
+
+    assert_received ^entered
+    refute_received ^entered
+    assert {:error, :closed} = Connection.client_id(conn)
+
+    assert {:ok, :fresh} =
+             Connection.with_isolated(isolated_deadline(), fn next ->
+               assert {:ok, next_id} = Connection.client_id(next)
+               assert next_id != id
+               assert {:ok, nil} = Connection.get_name(next)
+               :fresh
+             end)
+  end
+
+  test "propagates raise, throw and exit while returning the slot" do
+    start_isolated_supervisor()
+    marker = make_ref()
+
+    assert_raise RuntimeError, "scope failed", fn ->
+      Connection.with_isolated(isolated_deadline(), fn _ -> raise "scope failed" end)
+    end
+
+    assert catch_throw(Connection.with_isolated(isolated_deadline(), fn _ -> throw(marker) end)) ==
+             marker
+
+    assert catch_exit(Connection.with_isolated(isolated_deadline(), fn _ -> exit(marker) end)) ==
+             marker
+
+    assert {:ok, :reused} = Connection.with_isolated(isolated_deadline(), fn _ -> :reused end)
+  end
+
+  test "reclaims the slot when the callback owner is killed" do
+    supervisor = start_isolated_supervisor()
+    test = self()
+    gate = make_ref()
+
+    {owner, owner_ref} =
+      spawn_monitor(fn ->
+        Connection.with_isolated(isolated_deadline(), fn _ ->
+          send(test, {gate, :entered})
+
+          receive do
+            ^gate -> :released
+          after
+            5_000 -> exit(:test_gate_timeout)
+          end
+        end)
+      end)
+
+    try do
+      assert_receive {^gate, :entered}, 2_000
+      assert [{:undefined, child, _type, _modules}] = DynamicSupervisor.which_children(supervisor)
+      child_ref = Process.monitor(child)
+
+      # Fence the supervisor's EXIT handling, not just the child's DOWN.
+      observe_exit = fn state, event, _extra ->
+        case event do
+          {:in, {:EXIT, ^child, _reason}} -> send(test, {gate, :removed})
+          _ -> :ok
+        end
+
+        state
+      end
+
+      :ok = :sys.install(supervisor, {observe_exit, nil}, 2_000)
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^owner_ref, :process, ^owner, :killed}, 2_000
+      assert_receive {:DOWN, ^child_ref, :process, ^child, _reason}, 2_000
+      assert_receive {^gate, :removed}, 2_000
+      assert {:ok, :reused} = Connection.with_isolated(isolated_deadline(), fn _ -> :reused end)
+    after
+      Process.exit(owner, :kill)
+    end
+  end
+
+  test "an isolated driver disconnect closes its scope without reconnecting" do
+    supervisor = start_isolated_supervisor()
+    caller = self()
+    id_ref = make_ref()
+
+    assert {:error, :closed} =
+             Connection.with_isolated(isolated_deadline(), fn conn ->
+               {owner, driver} = isolated_owner_and_driver(supervisor)
+               owner_ref = Process.monitor(owner)
+               driver_ref = Process.monitor(driver)
+
+               assert {:ok, id} = Connection.client_id(conn)
+               assert is_binary(id)
+               send(caller, {id_ref, id})
+
+               assert :ok = GenServer.stop(driver, :normal, 1_000)
+               assert_receive {:DOWN, ^driver_ref, :process, ^driver, :normal}, 1_000
+               assert_receive {:DOWN, ^owner_ref, :process, ^owner, :normal}, 1_000
+               assert {:error, :closed} = Connection.get_name(conn)
+               :ignored
+             end)
+
+    assert_receive {^id_ref, old_id}, 1_000
+    refute healthy_isolated_id() == old_id
+  end
+
+  test "an isolated deadline kills the driver and releases the slot" do
+    supervisor = start_isolated_supervisor()
+    caller = self()
+    deadline = System.monotonic_time(:millisecond) + 1_000
+
+    assert {:error, :deadline_exceeded} =
+             Connection.with_isolated([deadline: deadline], fn conn ->
+               {owner, driver} = isolated_owner_and_driver(supervisor)
+               owner_ref = Process.monitor(owner)
+               driver_ref = Process.monitor(driver)
+
+               assert_receive {:DOWN, ^driver_ref, :process, ^driver, :killed}, 2_000
+               assert_receive {:DOWN, ^owner_ref, :process, ^owner, :normal}, 2_000
+               assert Process.alive?(caller)
+               assert {:error, :deadline_exceeded} = Connection.client_id(conn)
+               :ignored
+             end)
+
+    healthy_isolated_id()
+  end
+
+  test "owner reports driver loss according to the pending operation" do
+    start_isolated_supervisor()
+
+    for {op, error} <- [
+          connecting: :connection_failed,
+          ping: :connection_failed,
+          client_id: :outcome_unknown
+        ] do
+      tag = make_ref()
+
+      {driver, ref} =
+        spawn_monitor(fn ->
+          receive do
+            ^tag -> :ok
+          end
+        end)
+
+      state = %{op: op, driver: driver, driver_ref: ref, from: {self(), tag}}
+      send(driver, tag)
+
+      assert_receive {:DOWN, ^ref, :process, ^driver, :normal} = down, 1_000
+      assert {:stop, :normal, %{driver: nil}} = Connection.Owner.handle_info(down, state)
+      assert_receive {^tag, {:error, ^error}}, 1_000
+    end
+
+    healthy_isolated_id()
+  end
+
+  test "client_id rejects a malformed connection handle" do
+    start_isolated_supervisor()
+    assert {:error, :closed} = Connection.client_id(%{})
+    healthy_isolated_id()
+  end
+
+  defp isolated_owner_and_driver(supervisor) do
+    assert [{:undefined, owner, _, _}] = DynamicSupervisor.which_children(supervisor)
+    assert %{driver: driver} = :sys.get_state(owner)
+    assert is_pid(driver)
+    {owner, driver}
+  end
+
+  defp healthy_isolated_id do
+    assert {:ok, id} =
+             Connection.with_isolated(isolated_deadline(), fn conn ->
+               assert {:ok, nil} = Connection.get_name(conn)
+               assert {:ok, id} = Connection.client_id(conn)
+               id
+             end)
+
+    assert is_binary(id)
+    id
+  end
 
   test "clearrediscldb refuses to run with or without options" do
     source = Path.expand("../lib/mix/tasks/cleardb.ex", __DIR__)
