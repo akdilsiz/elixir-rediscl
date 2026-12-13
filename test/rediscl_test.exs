@@ -7,6 +7,7 @@ defmodule RedisclTest do
   end
 
   alias Rediscl.Connection
+  alias Rediscl.Query
   alias Rediscl.Work
 
   test "nonblocking queries respect pool capacity and deadlines" do
@@ -91,10 +92,10 @@ defmodule RedisclTest do
   end
 
   test "empty pipeline succeeds even after its deadline" do
-    assert Rediscl.Query.try_pipe_results([]) == {:ok, []}
+    assert Query.try_pipe_results([]) == {:ok, []}
 
     deadline = System.monotonic_time(:millisecond) - 1
-    assert Rediscl.Query.try_pipe_results([], deadline: deadline) == {:ok, []}
+    assert Query.try_pipe_results([], deadline: deadline) == {:ok, []}
   end
 
   test "invalid command vectors raise the same error directly and in a pipeline" do
@@ -102,11 +103,11 @@ defmodule RedisclTest do
 
     for vector <- [[], [""], [:ping], ["PING" | :bad_tail]] do
       assert_raise ArgumentError, message, fn ->
-        Rediscl.Query.try_command(vector)
+        Query.try_command(vector)
       end
 
       assert_raise ArgumentError, message, fn ->
-        Rediscl.Query.try_pipe_results([["PING"], vector])
+        Query.try_pipe_results([["PING"], vector])
       end
     end
   end
@@ -114,14 +115,12 @@ defmodule RedisclTest do
   test "malformed outer pipeline lists raise a distinct error" do
     for vectors <- [:not_a_list, [["PING"] | :bad_tail]] do
       assert_raise ArgumentError, "expected a proper list of command vectors", fn ->
-        Rediscl.Query.try_pipe_results(vectors)
+        Query.try_pipe_results(vectors)
       end
     end
   end
 
   test "query APIs preserve read-only replies and pipeline order" do
-    alias Rediscl.Query
-
     pipeline = [["PING"], ["ECHO", "second"], ["PING"]]
     expected = {:ok, [ok: "PONG", ok: "second", ok: "PONG"]}
 
