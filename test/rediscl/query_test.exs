@@ -2786,6 +2786,90 @@ defmodule Rediscl.QueryTest do
     end
   end
 
+  test "direct ZINTERSTORE replaces the destination with summed common members in order" do
+    [{left, left_entries}, {right, right_entries}] = sorted_set_sources()
+    destination = key("zinterstore-destination")
+    assert {:ok, "1"} = Query.zadd(destination, 10, "stale")
+    assert {:ok, "1"} = Query.zadd(destination, 20, "z")
+
+    assert {:ok, "3"} = Query.zinterstore(destination, [left, right])
+    assert_sorted_set(destination, [{"z", -7}, {"B", 2}, {"a", 2}])
+    assert_sorted_set(left, left_entries)
+    assert_sorted_set(right, right_entries)
+  end
+
+  test "direct ZINTERSTORE removes a populated destination when sources are disjoint" do
+    left = key("zinterstore-left")
+    right = key("zinterstore-right")
+    destination = key("zinterstore-empty-destination")
+    assert {:ok, "1"} = Query.zadd(left, -2, "left-only")
+    assert {:ok, "1"} = Query.zadd(right, 3, "right-only")
+    assert {:ok, "1"} = Query.zadd(destination, 10, "stale")
+
+    assert {:ok, "0"} = Query.zinterstore(destination, [left, right])
+    assert {:ok, "0"} = Query.exists(destination)
+    assert_sorted_set(left, [{"left-only", -2}])
+    assert_sorted_set(right, [{"right-only", 3}])
+  end
+
+  test "direct ZINTERSTORE rejects a wrong-type source without changing destination or inputs" do
+    source = key("zinterstore-source")
+    wrong = key("zinterstore-string")
+    destination = key("zinterstore-kept-destination")
+    assert {:ok, "1"} = Query.zadd(source, -2, "source-member")
+    assert {:ok, "OK"} = Query.set(wrong, "not-a-sorted-set")
+    assert {:ok, "1"} = Query.zadd(destination, 10, "destination-member")
+
+    assert {:error, "WRONGTYPE" <> _} = Query.zinterstore(destination, [source, wrong])
+    assert_sorted_set(destination, [{"destination-member", 10}])
+    assert_sorted_set(source, [{"source-member", -2}])
+    assert {:ok, "not-a-sorted-set"} = Query.get(wrong)
+  end
+
+  test "direct ZUNIONSTORE replaces the destination with all members and summed scores in order" do
+    [{left, left_entries}, {right, right_entries}] = sorted_set_sources()
+    destination = key("zunionstore-destination")
+    assert {:ok, "1"} = Query.zadd(destination, 10, "stale")
+    assert {:ok, "1"} = Query.zadd(destination, 20, "z")
+
+    assert {:ok, "5"} = Query.zunionstore(destination, [left, right])
+    assert_sorted_set(destination, [
+      {"z", -7},
+      {"left-only", -4},
+      {"B", 2},
+      {"a", 2},
+      {"right-only", 3}
+    ])
+    assert_sorted_set(left, left_entries)
+    assert_sorted_set(right, right_entries)
+  end
+
+  test "direct ZUNIONSTORE removes a populated destination when both sources are missing" do
+    left = key("zunionstore-missing-left")
+    right = key("zunionstore-missing-right")
+    destination = key("zunionstore-empty-destination")
+    assert {:ok, "1"} = Query.zadd(destination, 10, "stale")
+
+    assert {:ok, "0"} = Query.zunionstore(destination, [left, right])
+    assert {:ok, "0"} = Query.exists(destination)
+    assert {:ok, "0"} = Query.exists(left)
+    assert {:ok, "0"} = Query.exists(right)
+  end
+
+  test "direct ZUNIONSTORE rejects a wrong-type source without changing destination or inputs" do
+    source = key("zunionstore-source")
+    wrong = key("zunionstore-string")
+    destination = key("zunionstore-kept-destination")
+    assert {:ok, "1"} = Query.zadd(source, -2, "source-member")
+    assert {:ok, "OK"} = Query.set(wrong, "not-a-sorted-set")
+    assert {:ok, "1"} = Query.zadd(destination, 10, "destination-member")
+
+    assert {:error, "WRONGTYPE" <> _} = Query.zunionstore(destination, [source, wrong])
+    assert_sorted_set(destination, [{"destination-member", 10}])
+    assert_sorted_set(source, [{"source-member", -2}])
+    assert {:ok, "not-a-sorted-set"} = Query.get(wrong)
+  end
+
   test "zunionstore/2 with given keys" do
     {:ok, "1"} = Query.zadd(key("keyzzz:1"), 1, "value1")
     {:ok, "1"} = Query.zadd(key("keyzzz:2"), 1, "value1")

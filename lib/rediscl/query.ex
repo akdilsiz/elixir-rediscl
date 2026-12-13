@@ -471,17 +471,29 @@ defmodule Rediscl.Query do
     do: query(Api.zinter(keys, opts), opts)
 
   @doc """
-  Intersects multiple sorted sets and stores the resulting sorted set in a new key.
+  Stores only members common to all source sorted sets.
+  The first argument is the destination key. The command overwrites it or
+  removes it if the result is empty. The reply is the raw member count as
+  a string, not the stored members.
+
+  Sends one `ZINTERSTORE` command directly to a standalone server
+  without Cluster routing.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key1", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key2", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key2", 2, "value2")
-      {:ok, "1"}
-      iex> Rediscl.Query.zinterstore("out", ["key1", "key2"])
-      {:ok, "1"}
+
+  Given these source scores:
+
+    * `A`: `"a"` (1), `"c"` (2), `"b"` (3), `"x"` (4)
+    * `B`: `"b"` (2), `"c"` (3), `"y"` (6), `"a"` (7)
+
+  Store the result in a separate key:
+
+      Rediscl.Query.zinterstore("common", ["A", "B"]) # => {:ok, "3"}
+
+  Scores are summed by default. In ascending score order, the
+  destination `"common"` contains exactly:
+  `"b"` (5), `"c"` (5), `"a"` (8).
+  `"b"` precedes `"c"` because ties are broken by member byte order.
   """
   def zinterstore(key, keys, opts \\ []),
     do: query(Api.zinterstore(key, keys, opts), opts)
@@ -732,17 +744,29 @@ defmodule Rediscl.Query do
     do: query(Api.zunion(keys, opts), opts)
 
   @doc """
-  Adds multiple sorted sets and stores the resulting sorted set in a new key.
+  Stores all distinct members from the source sorted sets.
+  The first argument is the destination key. The command overwrites it or
+  removes it if the result is empty. The reply is the raw member count as
+  a string, not the stored members.
+
+  Sends one `ZUNIONSTORE` command directly to a standalone server
+  without Cluster routing.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key1", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key2", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key2", 2, "value2")
-      {:ok, "1"}
-      iex> Rediscl.Query.zunionstore("out", ["key1", "key2"])
-      {:ok, "2"}
+
+  Given these source scores:
+
+    * `A`: `"a"` (1), `"c"` (2), `"b"` (3), `"x"` (4)
+    * `B`: `"b"` (2), `"c"` (3), `"y"` (6), `"a"` (7)
+
+  Store the result in a separate key:
+
+      Rediscl.Query.zunionstore("all", ["A", "B"]) # => {:ok, "5"}
+
+  Scores are summed by default. In ascending score order, the
+  destination `"all"` contains exactly:
+  `"x"` (4), `"b"` (5), `"c"` (5), `"y"` (6), `"a"` (8).
+  `"b"` precedes `"c"` because ties are broken by member byte order.
   """
   def zunionstore(key, keys, opts \\ []),
     do: query(Api.zunionstore(key, keys, opts), opts)
