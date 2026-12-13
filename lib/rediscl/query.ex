@@ -265,11 +265,40 @@ defmodule Rediscl.Query do
   def lrem(key, count, value, opts \\ []),
     do: query(Api.lrem(key, count, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Adds members to a set and returns the number of newly added members.
+
+  SADD requires both `jsonable: true` and `encode_key: true` to encode a map
+  key as JSON. Binary keys and members pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key, adding the same members twice gives:
+
+      key = %{"palette" => 1}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.sadd(key, ["blue", "red"], opts) # => {:ok, "2"}
+      Rediscl.Query.sadd(key, ["blue", "red"], opts) # => {:ok, "0"}
+  """
   def sadd(key, values, opts \\ []),
     do: query(Api.sadd(key, List.flatten([values]), opts), opts)
 
-  @doc ""
+  @doc """
+  Returns the total number of members in a set.
+
+  With `jsonable: true`, SCARD encodes a map key as JSON even when
+  `encode_key: false`. Binary keys pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key, adding an existing member leaves the total unchanged:
+
+      key = %{"palette" => 2}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.sadd(key, ["blue", "red"], opts) # => {:ok, "2"}
+      Rediscl.Query.sadd(key, "blue", opts)          # => {:ok, "0"}
+      Rediscl.Query.scard(key, opts)                 # => {:ok, "2"}
+  """
   def scard(key, opts \\ []), do: query(Api.scard(key, opts), opts)
 
   @doc """
@@ -347,7 +376,22 @@ defmodule Rediscl.Query do
   def sismember(key, value, opts \\ []),
     do: query(Api.sismember(key, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Returns all members of a set in no particular order.
+
+  With `jsonable: true`, SMEMBERS encodes a map key as JSON even when
+  `encode_key: false`. Binary keys pass through unchanged.
+  `:json_response` controls reply decoding, not key encoding.
+
+  ## Examples
+
+  Starting with a missing key, either member may appear first:
+
+      key = %{"palette" => 3}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.sadd(key, ["blue", "red"], opts) # => {:ok, "2"}
+      Rediscl.Query.smembers(key, opts)              # => {:ok, ["blue", "red"]}
+  """
   def smembers(key, opts \\ []), do: query(Api.smembers(key, opts), opts)
 
   @doc """
