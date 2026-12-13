@@ -211,6 +211,49 @@ defmodule Rediscl.Query.ApiTest do
     assert ["LREM", "key:1", 1, "1"] == Api.lrem("key:1", 1, "1")
   end
 
+  test "lset and lrem encode map keys only with both JSON options" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+
+    for {opts, expected_key} <- [
+          {[], key},
+          {[encode_key: true], key},
+          {[jsonable: true], key},
+          {[jsonable: true, encode_key: false], key},
+          {[jsonable: true, encode_key: true], json_key}
+        ] do
+      assert Api.lset(key, -2, "value", opts) == ["LSET", expected_key, -2, "value"]
+      assert Api.lrem(key, 2, "value", opts) == ["LREM", expected_key, 2, "value"]
+    end
+  end
+
+  test "lset and lrem encode map elements independently of encode_key" do
+    key = "list:elements"
+    item = %{"item" => "alpha"}
+    json_item = ~s({"item":"alpha"})
+
+    for {opts, expected_item} <- [
+          {[], item},
+          {[encode_key: true], item},
+          {[jsonable: true], json_item},
+          {[jsonable: true, encode_key: false], json_item},
+          {[jsonable: true, encode_key: true], json_item}
+        ] do
+      assert Api.lset(key, 2, item, opts) == ["LSET", key, 2, expected_item]
+      assert Api.lrem(key, -2, item, opts) == ["LREM", key, -2, expected_item]
+    end
+  end
+
+  test "lset and lrem preserve raw binary keys and elements" do
+    key = <<255, 0, 128>>
+    item = <<128, 0, 254>>
+
+    for opts <- [[], [jsonable: true, encode_key: true]] do
+      assert Api.lset(key, -1, item, opts) == ["LSET", key, -1, item]
+      assert Api.lrem(key, 0, item, opts) == ["LREM", key, 0, item]
+    end
+  end
+
   test "sadd/2" do
     assert ["SADD", "key:1", "1", "2"] == Api.sadd("key:1", ["1", "2"])
   end
