@@ -249,7 +249,22 @@ defmodule Rediscl.Query do
   """
   def sdiff(keys, opts \\ []), do: query(Api.sdiff(keys, opts), opts)
 
-  @doc ""
+  @doc """
+  Stores the members of the first source set that appear in no other source set.
+
+  The first argument is the destination key. The result replaces its contents.
+  An empty result removes the key. Set members have no fixed order.
+
+  Sends one `SDIFFSTORE` command directly to a standalone server without Cluster routing.
+
+  ## Examples
+
+  Suppose `A` contains `"a"` and `"shared"`, and `B` contains `"b"` and
+  `"shared"`. The call returns the raw member count and leaves `C` with
+  only `"a"`. Reversing the sources would store only `"b"`.
+
+      Rediscl.Query.sdiffstore("C", ["A", "B"]) # => {:ok, "1"}
+  """
   def sdiffstore(key, keys, opts \\ []),
     do: query(Api.sdiffstore(key, keys, opts), opts)
 
@@ -268,7 +283,22 @@ defmodule Rediscl.Query do
   """
   def sinter(keys, opts \\ []), do: query(Api.sinter(keys, opts), opts)
 
-  @doc ""
+  @doc """
+  Stores the members common to all source sets.
+
+  The first argument is the destination key. The result replaces its contents.
+  An empty result removes the key. Set members have no fixed order.
+
+  Sends one `SINTERSTORE` command directly to a standalone server without Cluster routing.
+
+  ## Examples
+
+  Suppose `A` contains `"a"` and `"shared"`, and `B` contains `"b"` and
+  `"shared"`. The call returns the raw member count and leaves `C` with
+  only `"shared"`.
+
+      Rediscl.Query.sinterstore("C", ["A", "B"]) # => {:ok, "1"}
+  """
   def sinterstore(key, keys, opts \\ []),
     do: query(Api.sinterstore(key, keys, opts), opts)
 
@@ -321,7 +351,22 @@ defmodule Rediscl.Query do
   """
   def sunion(keys, opts \\ []), do: query(Api.sunion(keys, opts), opts)
 
-  @doc ""
+  @doc """
+  Stores each distinct member found in any source set.
+
+  The first argument is the destination key. The result replaces its contents.
+  An empty result removes the key. Set members have no fixed order.
+
+  Sends one `SUNIONSTORE` command directly to a standalone server without Cluster routing.
+
+  ## Examples
+
+  Suppose `A` contains `"a"` and `"shared"`, and `B` contains `"b"` and
+  `"shared"`. The call returns the raw member count and leaves `C` with
+  `"a"`, `"b"` and `"shared"`.
+
+      Rediscl.Query.sunionstore("C", ["A", "B"]) # => {:ok, "3"}
+  """
   def sunionstore(key, keys, opts \\ []),
     do: query(Api.sunionstore(key, keys, opts), opts)
 

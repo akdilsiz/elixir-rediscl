@@ -1488,6 +1488,93 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "not-a-set"} = Query.get(string)
   end
 
+  test "direct set stores replace destinations and preserve input sets and SDIFFSTORE order" do
+    a = key("set-store:a")
+    b = key("set-store:b")
+    difference = key("set-store:difference")
+    reverse = key("set-store:reverse")
+    intersection = key("set-store:intersection")
+    union = key("set-store:union")
+    assert {:ok, "2"} = Query.sadd(a, ["a", "shared"])
+    assert {:ok, "2"} = Query.sadd(b, ["b", "shared"])
+
+    for destination <- [difference, reverse, intersection, union] do
+      assert {:ok, "1"} = Query.sadd(destination, ["old"])
+    end
+
+    assert {:ok, "1"} = Query.sdiffstore(difference, [a, b])
+    assert {:ok, ["a"]} = Query.smembers(difference)
+    assert {:ok, "1"} = Query.sdiffstore(reverse, [b, a])
+    assert {:ok, ["b"]} = Query.smembers(reverse)
+    assert {:ok, "1"} = Query.sinterstore(intersection, [a, b])
+    assert {:ok, ["shared"]} = Query.smembers(intersection)
+    assert {:ok, "3"} = Query.sunionstore(union, [a, b])
+    assert {:ok, members} = Query.smembers(union)
+    assert Enum.sort(members) == ["a", "b", "shared"]
+
+    assert {:ok, a_members} = Query.smembers(a)
+    assert Enum.sort(a_members) == ["a", "shared"]
+    assert {:ok, b_members} = Query.smembers(b)
+    assert Enum.sort(b_members) == ["b", "shared"]
+  end
+
+  test "direct set stores remove prefilled destinations when the result is empty" do
+    present = key("set-store:present")
+    missing = key("set-store:missing")
+    difference = key("set-store:difference")
+    intersection = key("set-store:intersection")
+    union = key("set-store:union")
+    assert {:ok, "2"} = Query.sadd(present, ["a", "shared"])
+    assert {:ok, "0"} = Query.exists(missing)
+
+    for destination <- [difference, intersection, union] do
+      assert {:ok, "1"} = Query.sadd(destination, ["old"])
+    end
+
+    assert {:ok, "0"} = Query.sdiffstore(difference, [present, present])
+    assert {:ok, "0"} = Query.exists(difference)
+    assert {:ok, "0"} = Query.sinterstore(intersection, [present, missing])
+    assert {:ok, "0"} = Query.exists(intersection)
+    assert {:ok, "0"} = Query.sunionstore(union, [missing])
+    assert {:ok, "0"} = Query.exists(union)
+
+    assert {:ok, members} = Query.smembers(present)
+    assert Enum.sort(members) == ["a", "shared"]
+    assert {:ok, "0"} = Query.exists(missing)
+  end
+
+  test "direct set stores retain WRONGTYPE and preserve prefilled destinations" do
+    set = key("set-store:set")
+    string = key("set-store:string")
+    difference = key("set-store:difference")
+    intersection = key("set-store:intersection")
+    union = key("set-store:union")
+    assert {:ok, "2"} = Query.sadd(set, ["a", "shared"])
+    assert {:ok, "OK"} = Query.set(string, "not-a-set")
+
+    for destination <- [difference, intersection, union] do
+      assert {:ok, "2"} = Query.sadd(destination, ["old-a", "old-b"])
+    end
+
+    for keys <- [[set, string], [string, set]] do
+      assert {:error, "WRONGTYPE " <> _} = Query.sdiffstore(difference, keys)
+      assert {:ok, difference_members} = Query.smembers(difference)
+      assert Enum.sort(difference_members) == ["old-a", "old-b"]
+
+      assert {:error, "WRONGTYPE " <> _} = Query.sinterstore(intersection, keys)
+      assert {:ok, intersection_members} = Query.smembers(intersection)
+      assert Enum.sort(intersection_members) == ["old-a", "old-b"]
+
+      assert {:error, "WRONGTYPE " <> _} = Query.sunionstore(union, keys)
+      assert {:ok, union_members} = Query.smembers(union)
+      assert Enum.sort(union_members) == ["old-a", "old-b"]
+    end
+
+    assert {:ok, members} = Query.smembers(set)
+    assert Enum.sort(members) == ["a", "shared"]
+    assert {:ok, "not-a-set"} = Query.get(string)
+  end
+
   test "sdiff/1 with given keys" do
     {:ok, "2"} = Query.sadd(key("key:1"), ["value1", "value2"])
     {:ok, "1"} = Query.sadd(key("key:2"), ["value1"])
