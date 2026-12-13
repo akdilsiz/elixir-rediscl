@@ -265,6 +265,72 @@ defmodule Rediscl.Query.PipeTest do
     assert_raise ArgumentError, fn -> build_ordered(commands, unknown: true) end
   end
 
+  test "builds sorted set ranges without changing arguments or order" do
+    key = <<255, 0, 128>>
+
+    commands = [
+      zrange: [key, -3, -1],
+      zcount: [key, "(1", "+inf"],
+      zrevrange: [key, 0, -1],
+      zcount: [key, "-inf", 2],
+      zlexcount: [key, "[a", "(c"],
+      zrange: [key, -3, -1]
+    ]
+
+    assert build_ordered(commands, sorted_set_ranges: true) == [
+             ["ZRANGE", key, -3, -1],
+             ["ZCOUNT", key, "(1", "+inf"],
+             ["ZREVRANGE", key, 0, -1],
+             ["ZCOUNT", key, "-inf", 2],
+             ["ZLEXCOUNT", key, "[a", "(c"],
+             ["ZRANGE", key, -3, -1]
+           ]
+  end
+
+  test "combines independent read options in every option order" do
+    opts = [sorted_set_ranges: true, cardinality: true, sorted_set_reads: true, set_reads: true]
+    cmds = [zcard: "k", zrange: ["k", 0, -1], zscore: ["k", "a"], smembers: "k"]
+    expected = [["ZCARD", "k"], ["ZRANGE", "k", 0, -1], ["ZSCORE", "k", "a"], ["SMEMBERS", "k"]]
+
+    for a <- opts, b <- opts -- [a], c <- opts -- [a, b], d <- opts -- [a, b, c] do
+      assert build_ordered(cmds, [a, b, c, d]) == expected
+    end
+  end
+
+  test "rejects malformed range commands and options and requires opt-in" do
+    cmds = [zrange: ["k", 0, -1]]
+
+    for {name, args} <- [
+          zrange: [:k, 0, -1],
+          zrange: ["k", "0", -1],
+          zrevrange: ["k", 0],
+          zrevrange: ["k", 0, -1.0],
+          zcount: ["k", 0.5, 2],
+          zcount: ["k", 0, 2, 3],
+          zlexcount: ["k", 0, "+"],
+          zlexcount: ["k", "-"]
+        ] do
+      assert_raise ArgumentError, fn ->
+        build_ordered([{name, args}], sorted_set_ranges: true)
+      end
+    end
+
+    for opts <- [
+          [sorted_set_ranges: :yes],
+          [sorted_set_ranges: true, sorted_set_ranges: true],
+          [sorted_set_ranges: true, unknown: true]
+        ] do
+      assert_raise ArgumentError, fn -> build_ordered(cmds, opts) end
+    end
+
+    assert_raise FunctionClauseError, fn -> build(cmds) end
+    assert_raise FunctionClauseError, fn -> build_ordered(cmds) end
+
+    assert_raise FunctionClauseError, fn ->
+      build_ordered(cmds, cardinality: true, sorted_set_reads: true, set_reads: true)
+    end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]

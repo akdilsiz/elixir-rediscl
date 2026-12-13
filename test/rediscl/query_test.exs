@@ -313,6 +313,79 @@ defmodule Rediscl.QueryTest do
              Query.pipe_results(Pipe.build_ordered(commands, sorted_set_reads: true))
   end
 
+  test "reads ranked members and score counts in pipeline order" do
+    owned = key("ranked")
+    assert Query.zadd(owned, 1, "a") == {:ok, "1"}
+    assert Query.zadd(owned, 2, "b") == {:ok, "1"}
+    assert Query.zadd(owned, 3, "c") == {:ok, "1"}
+
+    cmds = [
+      zrange: [owned, 0, -1],
+      zcount: [owned, "(1", "+inf"],
+      zrevrange: [owned, 0, -1],
+      zrange: [owned, -2, -1],
+      zcount: [owned, 1, 2],
+      zrange: [owned, 0, -1]
+    ]
+
+    assert Query.pipe_results(Pipe.build_ordered(cmds, sorted_set_ranges: true)) ==
+             {:ok,
+              [
+                {:ok, ["a", "b", "c"]},
+                {:ok, "2"},
+                {:ok, ["c", "b", "a"]},
+                {:ok, ["b", "c"]},
+                {:ok, "2"},
+                {:ok, ["a", "b", "c"]}
+              ]}
+  end
+
+  test "counts equal-score members by lex bounds and returns empty results for a missing key" do
+    owned = key("lex")
+
+    for member <- ["a", "b", "c"] do
+      assert Query.zadd(owned, 1, member) == {:ok, "1"}
+    end
+
+    cmds = [zlexcount: [owned, "[a", "(c"], zlexcount: [owned, "-", "+"]]
+
+    assert Query.pipe_results(Pipe.build_ordered(cmds, sorted_set_ranges: true)) ==
+             {:ok, [{:ok, "2"}, {:ok, "3"}]}
+
+    missing = key("missing")
+
+    cmds = [
+      zrange: [missing, 0, -1],
+      zrevrange: [missing, 0, -1],
+      zcount: [missing, "-inf", "+inf"],
+      zlexcount: [missing, "-", "+"]
+    ]
+
+    assert Query.pipe_results(Pipe.build_ordered(cmds, sorted_set_ranges: true)) ==
+             {:ok, [{:ok, []}, {:ok, []}, {:ok, "0"}, {:ok, "0"}]}
+  end
+
+  test "returns the exact same wrong-type errors as individual queries" do
+    owned = key("wrong-type")
+    assert Query.set(owned, "text") == {:ok, "OK"}
+    error = {:error, "WRONGTYPE Operation against a key holding the wrong kind of value"}
+
+    assert Query.zrange(owned, 0, -1) == error
+    assert Query.zrevrange(owned, 0, -1) == error
+    assert Query.zcount(owned, 0, 2) == error
+    assert Query.zlexcount(owned, "-", "+") == error
+
+    cmds = [
+      zrange: [owned, 0, -1],
+      zrevrange: [owned, 0, -1],
+      zcount: [owned, 0, 2],
+      zlexcount: [owned, "-", "+"]
+    ]
+
+    assert Query.pipe_results(Pipe.build_ordered(cmds, sorted_set_ranges: true)) ==
+             {:ok, [error, error, error, error]}
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end

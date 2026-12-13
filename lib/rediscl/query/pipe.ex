@@ -162,7 +162,11 @@ defmodule Rediscl.Query.Pipe do
   Set `set_reads: true` for `smembers: key` and `sismember: [key, member]`.
   Set `sorted_set_reads: true` for ZRANK, ZREVRANK and ZSCORE. Each takes
   `[key, member]`, for example `zrank: ["scores", "alice"]`.
-  Keys and members must be binaries. All three options are off by default.
+  Set `sorted_set_ranges: true` for ZRANGE, ZREVRANGE, ZCOUNT and ZLEXCOUNT.
+  Each takes `[key, first, last]`. Rank indexes are integers, score bounds
+  are integers or binaries, and lexicographic bounds are binaries. The server
+  validates boundary syntax. Use equal scores for lexicographic ranges.
+  Keys and members must be binaries. All options are off by default.
   """
   @spec build_ordered(keyword(), keyword()) :: [list()]
   def build_ordered(pipes, opts) when is_list(pipes) do
@@ -170,8 +174,9 @@ defmodule Rediscl.Query.Pipe do
     cardinality = Map.get(flags, :cardinality, false)
     set_reads = Map.get(flags, :set_reads, false)
     sorted_set_reads = Map.get(flags, :sorted_set_reads, false)
+    sorted_set_ranges = Map.get(flags, :sorted_set_ranges, false)
 
-    if cardinality or set_reads or sorted_set_reads do
+    if cardinality or set_reads or sorted_set_reads or sorted_set_ranges do
       Enum.map(pipes, fn
         {:scard, key} when cardinality and is_binary(key) ->
           scard(key)
@@ -209,6 +214,10 @@ defmodule Rediscl.Query.Pipe do
         {name, _args} when sorted_set_reads and name in [:zrank, :zrevrank, :zscore] ->
           raise ArgumentError, "sorted set reads require [binary_key, binary_member]"
 
+        {name, args}
+        when sorted_set_ranges and name in [:zrange, :zrevrange, :zcount, :zlexcount] ->
+          build_sorted_set_range(name, args)
+
         command ->
           build_ordered_command(command)
       end)
@@ -217,21 +226,48 @@ defmodule Rediscl.Query.Pipe do
     end
   end
 
+  defp build_sorted_set_range(:zrange, [key, first, last])
+       when is_binary(key) and is_integer(first) and is_integer(last),
+       do: zrange(key, first, last)
+
+  defp build_sorted_set_range(:zrevrange, [key, first, last])
+       when is_binary(key) and is_integer(first) and is_integer(last),
+       do: zrevrange(key, first, last)
+
+  defp build_sorted_set_range(:zcount, [key, min, max])
+       when is_binary(key) and (is_integer(min) or is_binary(min)) and
+              (is_integer(max) or is_binary(max)),
+       do: zcount(key, min, max)
+
+  defp build_sorted_set_range(:zlexcount, [key, min, max])
+       when is_binary(key) and is_binary(min) and is_binary(max),
+       do: zlexcount(key, min, max)
+
+  defp build_sorted_set_range(_, _),
+    do: raise(ArgumentError, "invalid ordered sorted set range command")
+
   defp ordered_flags!(opts) do
     unless Keyword.keyword?(opts), do: invalid_ordered_options!(opts)
 
     Enum.reduce(opts, %{}, fn
       {key, value}, flags
-      when key in [:cardinality, :set_reads, :sorted_set_reads] and
+      when key in [:cardinality, :set_reads, :sorted_set_reads, :sorted_set_ranges] and
              is_boolean(value) and not is_map_key(flags, key) ->
         Map.put(flags, key, value)
 
       _, _ ->
-        if Keyword.has_key?(opts, :sorted_set_reads) do
-          raise ArgumentError,
-                "expected unique :cardinality, :set_reads and :sorted_set_reads boolean options"
-        else
-          invalid_ordered_options!(opts)
+        cond do
+          Keyword.has_key?(opts, :sorted_set_ranges) ->
+            raise ArgumentError,
+                  "expected unique :cardinality, :set_reads, :sorted_set_reads and " <>
+                    ":sorted_set_ranges boolean options"
+
+          Keyword.has_key?(opts, :sorted_set_reads) ->
+            raise ArgumentError,
+                  "expected unique :cardinality, :set_reads and :sorted_set_reads boolean options"
+
+          true ->
+            invalid_ordered_options!(opts)
         end
     end)
   end
