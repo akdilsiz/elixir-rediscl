@@ -386,6 +386,75 @@ defmodule Rediscl.QueryTest do
              {:ok, [error, error, error, error]}
   end
 
+  test "reads asymmetric score ranges in both directions and preserves repeats" do
+    owned = key("ordered-score-range")
+
+    for {score, member} <- [{-9, "low"}, {-5, "middle"}, {-2, "high"}, {4, "positive"}] do
+      assert Query.zadd(owned, score, member) == {:ok, "1"}
+    end
+
+    commands = [
+      zrangebyscore: [owned, -9, -2],
+      zrevrangebyscore: [owned, "(-2", -9],
+      zrangebyscore: [owned, "(-9", "+inf"],
+      zrevrangebyscore: [owned, "+inf", "-inf"],
+      zrangebyscore: [owned, -9, -2]
+    ]
+
+    assert Query.pipe_results(Pipe.build_ordered(commands, sorted_set_by_score_lex: true)) ==
+             {:ok,
+              [
+                {:ok, ["low", "middle", "high"]},
+                {:ok, ["middle", "low"]},
+                {:ok, ["middle", "high", "positive"]},
+                {:ok, ["positive", "high", "middle", "low"]},
+                {:ok, ["low", "middle", "high"]}
+              ]}
+  end
+
+  test "reads both lex range directions over equal-score members" do
+    owned = key("ordered-lex-range")
+
+    for member <- ["c", "a", "d", "b"] do
+      assert Query.zadd(owned, 7, member) == {:ok, "1"}
+    end
+
+    commands = [
+      zrangebylex: [owned, "[a", "(c"],
+      zrevrangebylex: [owned, "[d", "(b"],
+      zrangebylex: [owned, "-", "+"],
+      zrevrangebylex: [owned, "+", "-"]
+    ]
+
+    assert Query.pipe_results(Pipe.build_ordered(commands, sorted_set_by_score_lex: true)) ==
+             {:ok,
+              [
+                {:ok, ["a", "b"]},
+                {:ok, ["d", "c"]},
+                {:ok, ["a", "b", "c", "d"]},
+                {:ok, ["d", "c", "b", "a"]}
+              ]}
+  end
+
+  test "labels each score and lex range reply for a missing key and then a wrong type" do
+    owned = key("ordered-score-lex-reply")
+
+    commands = [
+      zrangebyscore: [owned, "-inf", "+inf"],
+      zrevrangebyscore: [owned, "+inf", "-inf"],
+      zrangebylex: [owned, "-", "+"],
+      zrevrangebylex: [owned, "+", "-"]
+    ]
+
+    vectors = Pipe.build_ordered(commands, sorted_set_by_score_lex: true)
+    assert Query.pipe_results(vectors) == {:ok, [{:ok, []}, {:ok, []}, {:ok, []}, {:ok, []}]}
+
+    assert Query.set(owned, "not-a-sorted-set") == {:ok, "OK"}
+    assert Query.get(owned) == {:ok, "not-a-sorted-set"}
+    error = {:error, "WRONGTYPE Operation against a key holding the wrong kind of value"}
+    assert Query.pipe_results(vectors) == {:ok, [error, error, error, error]}
+  end
+
   test "pipe_results/1 returns an empty reply list for no commands" do
     assert Query.pipe_results([]) == {:ok, []}
   end
