@@ -178,12 +178,26 @@ defmodule Rediscl.Query.Pipe do
   or a binary of ASCII digits for the cursor. Optional MATCH (binary pattern)
   and COUNT (positive integer) may each appear once, in either order.
   Keys and members must be binaries. All options are off by default.
+
+  Set `set_writes: true` for SADD, SREM and SPOP. SADD and SREM take
+  `[key, member]` or `[key, members]` with a non-empty, flat list of binaries.
+  SPOP takes `key` or `[key, count]` with a non-negative integer count.
+
+      Rediscl.Query.Pipe.build_ordered(
+        [sadd: ["queue", ["a", "b", "c"]], srem: ["queue", "b"], spop: ["queue", 1]],
+        set_writes: true
+      )
+
+  This only builds commands; it does not send them. When executed, SPOP
+  removes and returns random members. If a write reply is lost, do not
+  retry automatically: the server may already have applied the write.
   """
   @spec build_ordered(keyword(), keyword()) :: [list()]
   def build_ordered(pipes, opts) when is_list(pipes) do
     flags = ordered_flags!(opts)
     cardinality = Map.get(flags, :cardinality, false)
     set_reads = Map.get(flags, :set_reads, false)
+    set_writes = Map.get(flags, :set_writes, false)
     sorted_set_reads = Map.get(flags, :sorted_set_reads, false)
     sorted_set_ranges = Map.get(flags, :sorted_set_ranges, false)
     sorted_set_by_score_lex = Map.get(flags, :sorted_set_by_score_lex, false)
@@ -211,6 +225,31 @@ defmodule Rediscl.Query.Pipe do
 
         {:sismember, _} when set_reads ->
           raise ArgumentError, "sismember requires [binary_key, binary_member]"
+
+        {name, [key, values]} when set_writes and name in [:sadd, :srem] and is_binary(key) ->
+          members = if is_binary(values), do: [values], else: values
+
+          unless valid_set_members?(members) do
+            raise ArgumentError, "sadd and srem require a binary or a non-empty list of binaries"
+          end
+
+          case name do
+            :sadd -> sadd(key, members)
+            :srem -> srem(key, members)
+          end
+
+        {name, _} when set_writes and name in [:sadd, :srem] ->
+          raise ArgumentError, "sadd and srem require [binary_key, member_or_members]"
+
+        {:spop, key} when set_writes and is_binary(key) ->
+          spop(key)
+
+        {:spop, [key, count]}
+        when set_writes and is_binary(key) and is_integer(count) and count >= 0 ->
+          spop(key, count)
+
+        {:spop, _} when set_writes ->
+          raise ArgumentError, "spop requires a binary key or [binary_key, non_negative_integer]"
 
         {:zrank, [key, member]}
         when sorted_set_reads and is_binary(key) and is_binary(member) ->
@@ -256,6 +295,10 @@ defmodule Rediscl.Query.Pipe do
       build_ordered(pipes)
     end
   end
+
+  defp valid_set_members?([member]) when is_binary(member), do: true
+  defp valid_set_members?([member | rest]) when is_binary(member), do: valid_set_members?(rest)
+  defp valid_set_members?(_), do: false
 
   defp build_sorted_set_range(:zrange, [key, first, last])
        when is_binary(key) and is_integer(first) and is_integer(last),
@@ -336,7 +379,8 @@ defmodule Rediscl.Query.Pipe do
     :sorted_set_reads,
     :sorted_set_ranges,
     :sorted_set_by_score_lex,
-    :set_sampling_and_scans
+    :set_sampling_and_scans,
+    :set_writes
   ]
 
   defp ordered_flags!(opts) do
@@ -349,6 +393,12 @@ defmodule Rediscl.Query.Pipe do
 
       _, _ ->
         cond do
+          Keyword.has_key?(opts, :set_writes) ->
+            raise ArgumentError,
+                  "expected unique :cardinality, :set_reads, :sorted_set_reads, " <>
+                    ":sorted_set_ranges, :sorted_set_by_score_lex, :set_sampling_and_scans and " <>
+                    ":set_writes boolean options"
+
           Keyword.has_key?(opts, :set_sampling_and_scans) ->
             raise ArgumentError,
                   "expected unique :cardinality, :set_reads, :sorted_set_reads, " <>
