@@ -82,7 +82,20 @@ defmodule Rediscl.Query do
   def command(command), do: query(Api.command(command))
 
   @doc """
-    Key is exists
+  Checks whether a key exists. By default, an existing key returns
+  `{:ok, "1"}` and a missing key returns `{:ok, "0"}`.
+
+  With `jsonable: true`, EXISTS encodes a map key as JSON even when
+  `encode_key: false`. Binary keys pass through unchanged.
+
+  ## Examples
+
+  Suppose SET stores a value using both options:
+
+      key = %{"item" => 42}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.set(key, "blue", opts) # => {:ok, "OK"}
+      Rediscl.Query.exists(key, opts)      # => {:ok, "1"}
   """
   def exists(key, opts \\ []), do: query(Api.exists(key, opts), opts)
 
@@ -91,7 +104,20 @@ defmodule Rediscl.Query do
     do: query(Api.append(key, value, opts), opts)
 
   @doc """
-    Get a key redis client
+  Gets the value stored at a key.
+
+  With `jsonable: true`, GET encodes a map key as JSON even when
+  `encode_key: false`. Binary keys pass through unchanged.
+  `:json_response` controls reply decoding, not key encoding.
+
+  ## Examples
+
+  Suppose SET stores the raw binary `"blue"`. GET returns it by default:
+
+      key = %{"item" => 42}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.set(key, "blue", opts) # => {:ok, "OK"}
+      Rediscl.Query.get(key, opts)         # => {:ok, "blue"}
   """
   def get(key, opts \\ []), do: query(Api.get(key, opts), opts)
 
@@ -159,7 +185,22 @@ defmodule Rediscl.Query do
   end
 
   @doc """
-    Set a key, single value redis client
+  Stores a single value at a key.
+
+  SET requires both `jsonable: true` and `encode_key: true` to encode a map
+  key as JSON. Binary keys and values pass through unchanged, without JSON
+  string quoting.
+
+  ## Examples
+
+  Suppose you store the raw binary `"blue"` and reuse the same options
+  for GET and EXISTS. With the default replies:
+
+      key = %{"item" => 42}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.set(key, "blue", opts) # => {:ok, "OK"}
+      Rediscl.Query.get(key, opts)         # => {:ok, "blue"}
+      Rediscl.Query.exists(key, opts)      # => {:ok, "1"}
   """
   def set(key, value, opts \\ []), do: query(Api.set(key, value, opts), opts)
 

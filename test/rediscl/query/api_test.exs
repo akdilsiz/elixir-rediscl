@@ -45,6 +45,50 @@ defmodule Rediscl.Query.ApiTest do
            ] == Api.get(%{key: 1}, [{:jsonable, true}])
   end
 
+  test "JSON key options leave map arguments raw without jsonable" do
+    key = %{"id" => 1}
+    value = %{"count" => 2}
+
+    for opts <- [[], [encode_key: true]] do
+      assert Api.set(key, value, opts) == ["SET", key, value]
+      assert Api.get(key, opts) == ["GET", key]
+      assert Api.exists(key, opts) == ["EXISTS", key]
+    end
+  end
+
+  test "jsonable alone encodes map keys for GET and EXISTS, but not for SET" do
+    key = %{"id" => 1}
+    opts = [jsonable: true]
+
+    assert Api.set(key, %{"count" => 2}, opts) == ["SET", key, ~s({"count":2})]
+    assert Api.get(key, opts) == ["GET", ~s({"id":1})]
+    assert Api.exists(key, opts) == ["EXISTS", ~s({"id":1})]
+  end
+
+  test "encode_key controls SET but not GET or EXISTS with jsonable" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+    value = %{"count" => 2}
+    json_value = ~s({"count":2})
+
+    for {encode_key, set_key} <- [{false, key}, {true, json_key}] do
+      opts = [jsonable: true, encode_key: encode_key]
+
+      assert Api.set(key, value, opts) == ["SET", set_key, json_value]
+      assert Api.get(key, opts) == ["GET", json_key]
+      assert Api.exists(key, opts) == ["EXISTS", json_key]
+    end
+  end
+
+  test "JSON key options preserve raw binary bytes" do
+    key = <<255, 0, 128>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.set(key, "value", opts) == ["SET", key, "value"]
+    assert Api.get(key, opts) == ["GET", key]
+    assert Api.exists(key, opts) == ["EXISTS", key]
+  end
+
   test "mset/1" do
     assert ["MSET", "key:1", "value1", "key:2", "value2"] ==
              Api.mset(["key:1", "value1", "key:2", "value2"])

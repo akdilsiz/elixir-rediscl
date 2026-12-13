@@ -963,6 +963,27 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "1"} == exists
   end
 
+  test "SET, GET and EXISTS address the same map key as its JSON binary" do
+    owned = key(%{})
+    json_key = Jason.encode!(owned)
+    opts = [jsonable: true, encode_key: true]
+
+    assert Query.set(owned, "map-key-value", opts) == {:ok, "OK"}
+    assert Query.get(owned, opts) == {:ok, "map-key-value"}
+    assert Query.exists(owned, opts) == {:ok, "1"}
+    assert Query.get(json_key) == {:ok, "map-key-value"}
+  end
+
+  test "SET, GET and EXISTS keep the raw binary key with both JSON key options" do
+    owned = key("json-contract:raw:" <> <<255, 0, 128>>)
+    opts = [jsonable: true, encode_key: true]
+
+    assert Query.set(owned, "raw-key-value", opts) == {:ok, "OK"}
+    assert Query.get(owned, opts) == {:ok, "raw-key-value"}
+    assert Query.exists(owned, opts) == {:ok, "1"}
+    assert Query.get(owned) == {:ok, "raw-key-value"}
+  end
+
   test "append/2 with given key and value" do
     {:ok, "OK"} = Query.set(key("append"), "Hello")
 
