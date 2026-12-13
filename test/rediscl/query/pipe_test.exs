@@ -213,6 +213,58 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "ordered sorted-set reads preserve order and binary arguments" do
+    for {key, member} <- [{"", ""}, {<<0, 255>>, <<255, 0>>}] do
+      commands = [
+        zrank: [key, member],
+        zrevrank: [key, member],
+        zscore: [key, member],
+        zrank: [key, member]
+      ]
+
+      assert build_ordered(commands, sorted_set_reads: true) ==
+               Enum.map(~w(ZRANK ZREVRANK ZSCORE ZRANK), &[&1, key, member])
+    end
+  end
+
+  test "each sorted-set read requires opt-in and exactly two binaries" do
+    for op <- [:zrank, :zrevrank, :zscore] do
+      commands = [{op, ["k", "m"]}]
+      assert_raise FunctionClauseError, fn -> build(commands) end
+      assert_raise FunctionClauseError, fn -> build_ordered(commands) end
+
+      for opts <- [
+            [cardinality: true],
+            [set_reads: true],
+            [cardinality: true, set_reads: true, sorted_set_reads: false]
+          ] do
+        assert_raise FunctionClauseError, fn -> build_ordered(commands, opts) end
+      end
+
+      for args <- [[], ["k"], ["k", "m", "extra"], [:key, "m"], ["k", 1], "k"] do
+        assert_raise ArgumentError, "sorted set reads require [binary_key, binary_member]", fn ->
+          build_ordered([{op, args}], sorted_set_reads: true)
+        end
+      end
+    end
+  end
+
+  test "read options compose in either order and reject invalid options" do
+    commands = [scard: "k", zrank: ["k", "m"], smembers: "k", zcard: "k"]
+    opts = [cardinality: true, set_reads: true, sorted_set_reads: true]
+    expected = [["SCARD", "k"], ["ZRANK", "k", "m"], ["SMEMBERS", "k"], ["ZCARD", "k"]]
+
+    for flags <- [opts, Enum.reverse(opts)] do
+      assert build_ordered(commands, flags) == expected
+    end
+
+    for {flag, _} <- opts, bad <- [[{flag, true}, {flag, false}], [{flag, :yes}]] do
+      assert_raise ArgumentError, fn -> build_ordered(commands, bad) end
+    end
+
+    assert_raise ArgumentError, fn -> build_ordered(commands, unknown: true) end
+  end
+
   test "legacy begin and build keep their repeated-command and append vectors" do
     assert begin(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
     assert build(set: ["first", "one"], set: ["second", "two"]) == [["SET", "second", "two"]]
