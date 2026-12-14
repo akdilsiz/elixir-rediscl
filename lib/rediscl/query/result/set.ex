@@ -1,6 +1,8 @@
 defmodule Rediscl.Query.Pipe.Result.Set do
   @moduledoc """
-  	Result of set query
+  Legacy struct whose `:set` field represents the SET status string.
+  `Rediscl.Query.set/3` returns `{:ok, "OK"}` on success by default, not
+  this struct.
   """
   defstruct [:set]
 

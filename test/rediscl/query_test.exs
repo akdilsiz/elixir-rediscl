@@ -1045,6 +1045,23 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "1"} = command
   end
 
+  test "standalone command sends no arguments or preserves exact GET arguments" do
+    mapped = key(%{command: "mapped"})
+    physical = Jason.encode!(mapped)
+    raw = key(<<"command:raw:", 0, 255>>)
+    missing = key("command:missing")
+    raw_value = <<0, 254, "raw">>
+
+    assert {:ok, "OK"} = Query.set(physical, "mapped-value")
+    assert {:ok, "OK"} = Query.set(raw, raw_value)
+
+    assert {:ok, "PONG"} = Query.command("PING")
+    assert {:ok, "mapped-value"} = Query.command("GET", physical)
+    assert {:ok, "mapped-value"} = Query.command("GET", [mapped], jsonable: true)
+    assert {:ok, ^raw_value} = Query.command("GET", [raw], jsonable: true)
+    assert {:error, :undefined} = Query.command("GET", [missing])
+  end
+
   test "command/1 unknown commant test" do
     command = Query.command("UNKNOWN")
 
@@ -2676,6 +2693,147 @@ defmodule Rediscl.QueryTest do
                {:jsonable, true},
                {:encode_key, true}
              ])
+  end
+
+  test "standalone SPOP removes exactly one raw member without a count" do
+    raw = key(<<"spop:raw:", 0, 255>>)
+    missing = key("spop:single:missing")
+    original = MapSet.new([<<0, 255>>, <<0, 254>>, "keep-or-pop"])
+
+    assert {:ok, "3"} = Query.sadd(raw, MapSet.to_list(original))
+    assert {:ok, popped} = Query.spop(raw, nil, jsonable: true)
+    assert is_binary(popped)
+    assert MapSet.member?(original, popped)
+
+    assert {:ok, remaining} = Query.smembers(raw)
+    assert length(remaining) == 2
+    assert MapSet.new(remaining) == MapSet.delete(original, popped)
+    assert {:error, :undefined} = Query.spop(missing)
+  end
+
+  test "standalone SPOP with a count partitions a JSON-keyed set" do
+    mapped = key(%{spop: "counted"})
+    missing = key(%{spop: "missing"})
+    physical = Jason.encode!(mapped)
+    original = MapSet.new([Jason.encode!(%{pop: "json"}), "counted-a", "counted-b"])
+
+    assert {:ok, "3"} = Query.sadd(physical, MapSet.to_list(original))
+    assert {:ok, popped} = Query.spop(mapped, 2, jsonable: true)
+    assert length(popped) == 2
+    assert {:ok, remaining} = Query.smembers(physical)
+    assert length(remaining) == 1
+
+    popped_set = MapSet.new(popped)
+    remaining_set = MapSet.new(remaining)
+    assert MapSet.disjoint?(popped_set, remaining_set)
+    assert MapSet.union(popped_set, remaining_set) == original
+    assert {:ok, []} = Query.spop(missing, 2, jsonable: true)
+  end
+
+  test "standalone SRANDMEMBER returns one or distinct positive samples without mutation" do
+    mapped = key(%{srandmember: "positive"})
+    physical = Jason.encode!(mapped)
+    original = MapSet.new([Jason.encode!(%{pick: "json"}), "sample-a", "sample-b"])
+
+    assert {:ok, "3"} = Query.sadd(physical, MapSet.to_list(original))
+    assert {:ok, sampled} = Query.srandmember(mapped, nil, jsonable: true)
+    assert is_binary(sampled)
+    assert MapSet.member?(original, sampled)
+
+    assert {:ok, samples} = Query.srandmember(mapped, 2, jsonable: true)
+    assert length(samples) == 2
+    distinct = MapSet.new(samples)
+    assert MapSet.size(distinct) == 2
+    assert MapSet.subset?(distinct, original)
+
+    assert {:ok, all} = Query.srandmember(mapped, 5, jsonable: true)
+    assert length(all) == 3
+    assert MapSet.new(all) == original
+    assert {:ok, remaining} = Query.smembers(physical)
+    assert length(remaining) == 3
+    assert MapSet.new(remaining) == original
+  end
+
+  test "standalone SRANDMEMBER repeats a raw singleton for negative count and handles absence" do
+    raw = key(<<"srandmember:raw:", 0, 255>>)
+    missing = key("srandmember:missing")
+    member = <<0, 253, "singleton">>
+
+    assert {:ok, "1"} = Query.sadd(raw, [member])
+    assert {:ok, [^member, ^member, ^member]} = Query.srandmember(raw, -3, jsonable: true)
+    assert {:ok, [^member]} = Query.smembers(raw)
+    assert {:error, :undefined} = Query.srandmember(missing)
+    assert {:ok, []} = Query.srandmember(missing, 2)
+    assert {:ok, []} = Query.srandmember(missing, -2)
+  end
+
+  test "standalone SREM counts duplicate and missing members only when actually removed" do
+    mapped = key(%{srem: "mapped"})
+    physical = Jason.encode!(mapped)
+    raw = key(<<"srem:raw:", 0, 255>>)
+    missing = key("srem:missing")
+    mapped_member = %{remove: "json"}
+    raw_member = <<0, 252, "remove">>
+    kept_raw = <<0, 251, "keep">>
+    opts = [jsonable: true, encode_key: true]
+
+    assert {:ok, "3"} = Query.sadd(physical, [Jason.encode!(mapped_member), "keep-a", "keep-b"])
+    assert {:ok, "2"} = Query.sadd(raw, [raw_member, kept_raw])
+
+    assert {:ok, "1"} = Query.srem(mapped, [mapped_member, mapped_member, "missing"], opts)
+    assert {:ok, "0"} = Query.srem(mapped, mapped_member, opts)
+    assert {:ok, members} = Query.smembers(physical)
+    assert Enum.sort(members) == ["keep-a", "keep-b"]
+    assert {:ok, raw_members} = Query.smembers(raw)
+    assert Enum.sort(raw_members) == Enum.sort([raw_member, kept_raw])
+
+    assert {:ok, "1"} = Query.srem(raw, [raw_member, raw_member, "missing"], opts)
+    assert {:ok, [^kept_raw]} = Query.smembers(raw)
+    assert {:ok, members} = Query.smembers(physical)
+    assert Enum.sort(members) == ["keep-a", "keep-b"]
+    assert {:ok, "0"} = Query.srem(missing, [raw_member])
+  end
+
+  test "standalone SSCAN follows the returned cursor with MATCH and a COUNT hint" do
+    mapped = key(%{sscan: "mapped"})
+    raw = key(<<"sscan:raw:", 0, 255>>)
+    missing = key("sscan:missing")
+    opts = [jsonable: true, encode_key: true]
+    ignored = for index <- 1..150, do: "other:#{index}"
+
+    fixtures = [
+      {mapped, Jason.encode!(mapped), ["match:mapped-a", "match:mapped-b"]},
+      {raw, raw, [<<"match:raw:", 0, 255>>, "match:raw-b"]}
+    ]
+
+    for {target, physical, matches} <- fixtures do
+      members = matches ++ ignored
+      count = Integer.to_string(length(members))
+      expected = MapSet.new(matches)
+      assert {:ok, ^count} = Query.sadd(physical, members)
+
+      scan =
+        Enum.reduce_while(1..256, {"0", MapSet.new()}, fn _, {cursor, seen} ->
+          assert {:ok, [next, page]} =
+                   Query.sscan(target, [cursor, "MATCH", "match:*", "COUNT", 8], opts)
+
+          assert is_binary(next)
+          assert {position, ""} = Integer.parse(next)
+          assert position >= 0
+          assert is_list(page)
+          found = MapSet.new(page)
+          assert MapSet.subset?(found, expected)
+          seen = MapSet.union(seen, found)
+
+          if next == "0", do: {:halt, {:complete, seen}}, else: {:cont, {next, seen}}
+        end)
+
+      assert scan == {:complete, expected}
+      assert {:ok, remaining} = Query.smembers(physical)
+      assert Enum.sort(remaining) == Enum.sort(members)
+    end
+
+    assert {:ok, ["0", []]} = Query.sscan(missing, [0, "MATCH", "match:*", "COUNT", 8])
   end
 
   test "sunion/1 with given keys" do

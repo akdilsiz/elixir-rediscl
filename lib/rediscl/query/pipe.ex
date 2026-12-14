@@ -1,8 +1,10 @@
 defmodule Rediscl.Query.Pipe do
   @moduledoc """
-  	Pipe query builder
+  Builds command vectors without sending them to the server.
 
-  To build ordered score and lexicographic ranges, pass
+  Use `build_ordered/1` or `build_ordered/2` to keep command order and
+  repetitions. The legacy `begin/1` and `build/1` convert keyword lists to
+  maps first. To build ordered score and lexicographic ranges, pass
   `sorted_set_by_score_lex: true` to `build_ordered/2`.
   """
   defstruct [
@@ -139,6 +141,17 @@ defmodule Rediscl.Query.Pipe do
 
   import Rediscl.Query.Api
 
+  @doc """
+  Expands a literal keyword list at compile time using `build/1`. With no
+  arguments it expands to `[]`. Repeated command names collapse to the last
+  entry, and input order is not guaranteed. Use `build_ordered/1` for an
+  ordered list or to append the supplied value instead of the key.
+
+  ## Examples
+
+      require Rediscl.Query.Pipe
+      Rediscl.Query.Pipe.begin(get: "message") # => [["GET", "message"]]
+  """
   defmacro begin(pipes \\ []) when is_list(pipes) do
     build(pipes)
   end
@@ -518,7 +531,22 @@ defmodule Rediscl.Query.Pipe do
     end
   end
 
-  @doc ""
+  @doc """
+  Builds a list of commands from a keyword list, or one command vector from
+  a `{name, arguments}` tuple. No commands are sent.
+
+  The list form converts entries to a map. Only the last entry for each
+  command name survives, and the original order is not guaranteed. Both
+  forms use the legacy `:append` behavior of `build/2`. Use `build_ordered/1`
+  to keep every entry in order and append the supplied value.
+
+  ## Examples
+
+      Rediscl.Query.Pipe.build(get: "message", get: "message")
+      # => [["GET", "message"]]
+      Rediscl.Query.Pipe.build({:get, "message"})
+      # => ["GET", "message"]
+  """
   def build(pipes) when is_list(pipes) do
     Enum.into(pipes, %{})
     |> Enum.map(&build(&1))
@@ -528,6 +556,20 @@ defmodule Rediscl.Query.Pipe do
     build(type, expr)
   end
 
+  @doc """
+  Builds one command vector from a command name and its arguments.
+
+  For compatibility, `:append` uses the key as both key and value, ignoring
+  the supplied value. Use `build_ordered/1` to append the value instead.
+  Neither builder executes the command.
+
+  ## Examples
+
+      Rediscl.Query.Pipe.build(:append, ["message", "!"])
+      # => ["APPEND", "message", "message"]
+      Rediscl.Query.Pipe.build_ordered(append: ["message", "!"])
+      # => [["APPEND", "message", "!"]]
+  """
   def build(type, expr) when type == :exists and is_binary(expr) do
     exists(expr)
   end
