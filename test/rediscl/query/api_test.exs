@@ -18,6 +18,33 @@ defmodule Rediscl.Query.ApiTest do
            ] == Api.command("EXPIRE", [%{key: 1}, 16_000], [{:jsonable, true}])
   end
 
+  test "builds SETEX, PSETEX, and SETNX command vectors" do
+    assert Api.set_ex("key", 60, "value", []) == ["SETEX", "key", 60, "value"]
+    assert Api.pset_ex("key", 120_000, "value", []) == ["PSETEX", "key", 120_000, "value"]
+    assert Api.set_nx("key", "value", []) == ["SETNX", "key", "value"]
+  end
+
+  test "encodes map values with jsonable and map keys only when both options are enabled" do
+    key = %{"id" => "synthetic"}
+    value = %{"payload" => "value"}
+    json_key = Jason.encode!(key)
+    json_value = Jason.encode!(value)
+
+    for {opts, expected_key, expected_value} <- [
+          {[], key, value},
+          {[encode_key: true], key, value},
+          {[jsonable: true], key, json_value},
+          {[jsonable: true, encode_key: true], json_key, json_value}
+        ] do
+      assert Api.set_ex(key, 60, value, opts) == ["SETEX", expected_key, 60, expected_value]
+
+      assert Api.pset_ex(key, 120_000, value, opts) ==
+               ["PSETEX", expected_key, 120_000, expected_value]
+
+      assert Api.set_nx(key, value, opts) == ["SETNX", expected_key, expected_value]
+    end
+  end
+
   test "set/2" do
     assert ["SET", "key:1", "1"] == Api.set("key:1", "1")
   end
@@ -45,6 +72,99 @@ defmodule Rediscl.Query.ApiTest do
            ] == Api.get(%{key: 1}, [{:jsonable, true}])
   end
 
+  test "JSON key options leave map arguments raw without jsonable" do
+    key = %{"id" => 1}
+    value = %{"count" => 2}
+
+    for opts <- [[], [encode_key: true]] do
+      assert Api.set(key, value, opts) == ["SET", key, value]
+      assert Api.get(key, opts) == ["GET", key]
+      assert Api.exists(key, opts) == ["EXISTS", key]
+    end
+  end
+
+  test "jsonable alone encodes map keys for GET and EXISTS, but not for SET" do
+    key = %{"id" => 1}
+    opts = [jsonable: true]
+
+    assert Api.set(key, %{"count" => 2}, opts) == ["SET", key, ~s({"count":2})]
+    assert Api.get(key, opts) == ["GET", ~s({"id":1})]
+    assert Api.exists(key, opts) == ["EXISTS", ~s({"id":1})]
+  end
+
+  test "encode_key controls SET but not GET or EXISTS with jsonable" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+    value = %{"count" => 2}
+    json_value = ~s({"count":2})
+
+    for {encode_key, set_key} <- [{false, key}, {true, json_key}] do
+      opts = [jsonable: true, encode_key: encode_key]
+
+      assert Api.set(key, value, opts) == ["SET", set_key, json_value]
+      assert Api.get(key, opts) == ["GET", json_key]
+      assert Api.exists(key, opts) == ["EXISTS", json_key]
+    end
+  end
+
+  test "JSON key options preserve raw binary bytes" do
+    key = <<255, 0, 128>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.set(key, "value", opts) == ["SET", key, "value"]
+    assert Api.get(key, opts) == ["GET", key]
+    assert Api.exists(key, opts) == ["EXISTS", key]
+  end
+
+  test "INCR and DECR encode map keys with jsonable alone" do
+    key = %{"counter" => "api-unit-step"}
+    encoded = Jason.encode!(key)
+
+    assert Api.incr(key, jsonable: true) == ["INCR", encoded]
+    assert Api.decr(key, jsonable: true) == ["DECR", encoded]
+
+    for opts <- [[], [encode_key: true]] do
+      assert Api.incr(key, opts) == ["INCR", key]
+      assert Api.decr(key, opts) == ["DECR", key]
+    end
+  end
+
+  test "INCRBY and DECRBY require both options to encode map keys" do
+    key = %{"counter" => "api-signed-step"}
+    encoded = Jason.encode!(key)
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.incr_by(key, -3, opts) == ["INCRBY", encoded, -3]
+    assert Api.decr_by(key, -3, opts) == ["DECRBY", encoded, -3]
+
+    for opts <- [[], [jsonable: true], [encode_key: true]] do
+      assert Api.incr_by(key, -3, opts) == ["INCRBY", key, -3]
+      assert Api.decr_by(key, -3, opts) == ["DECRBY", key, -3]
+    end
+  end
+
+  test "incr_by_float preserves the binary key and decimal step" do
+    owned = "incr-by-float:raw-key"
+    step = "1.500"
+
+    assert Api.incr_by_float(owned, step, []) == ["INCRBYFLOAT", owned, step]
+
+    assert Api.incr_by_float(owned, step, jsonable: true, encode_key: true) ==
+             ["INCRBYFLOAT", owned, step]
+  end
+
+  test "incr_by_float encodes a map key only when both options are enabled" do
+    owned = %{"kind" => "incr-by-float"}
+    raw = ["INCRBYFLOAT", owned, "-0.250"]
+
+    assert Api.incr_by_float(owned, "-0.250", []) == raw
+    assert Api.incr_by_float(owned, "-0.250", jsonable: true) == raw
+    assert Api.incr_by_float(owned, "-0.250", encode_key: true) == raw
+
+    assert Api.incr_by_float(owned, "-0.250", jsonable: true, encode_key: true) ==
+             ["INCRBYFLOAT", Jason.encode!(owned), "-0.250"]
+  end
+
   test "mset/1" do
     assert ["MSET", "key:1", "value1", "key:2", "value2"] ==
              Api.mset(["key:1", "value1", "key:2", "value2"])
@@ -59,6 +179,22 @@ defmodule Rediscl.Query.ApiTest do
              Jason.encode!(%{value: 2})
            ] ==
              Api.mset([%{key: 1}, "value1", %{key: 2}, %{value: 2}], [{:jsonable, true}])
+  end
+
+  test "MSETNX with jsonable encodes maps and preserves binary bytes" do
+    map_key = %{"key" => "json"}
+    map_value = %{"value" => "encoded"}
+    binary_key = <<0, 255, 13, 10>>
+    binary_value = <<255, 0, 10, 13>>
+
+    assert Api.mset_nx([map_key, map_value, binary_key, binary_value], jsonable: true) ==
+             ["MSETNX", Jason.encode!(map_key), Jason.encode!(map_value), binary_key, binary_value]
+  end
+
+  test "MSET leaves maps unchanged with encode_key alone" do
+    pairs = [%{"key" => "raw"}, %{"value" => "unchanged"}]
+
+    assert Api.mset(pairs, encode_key: true) == ["MSET" | pairs]
   end
 
   test "mget/1" do
@@ -117,8 +253,97 @@ defmodule Rediscl.Query.ApiTest do
              Api.lrange(%{key: 1}, 0, "-1", [{:jsonable, true}, {:encode_key, true}])
   end
 
+  test "list command vectors encode map keys only with both JSON options" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+
+    for {opts, expected_key} <- [
+          {[], key},
+          {[encode_key: true], key},
+          {[jsonable: true], key},
+          {[jsonable: true, encode_key: false], key},
+          {[jsonable: true, encode_key: true], json_key}
+        ] do
+      assert Api.lpush(key, ["value"], opts) == ["LPUSH", expected_key, "value"]
+      assert Api.rpush(key, ["value"], opts) == ["RPUSH", expected_key, "value"]
+      assert Api.lrange(key, 1, -2, opts) == ["LRANGE", expected_key, 1, -2]
+    end
+  end
+
+  test "list push vectors encode map elements independently of encode_key" do
+    key = "list:elements"
+    item = %{"item" => "alpha"}
+    json_item = ~s({"item":"alpha"})
+    raw_item = <<128, 0, 254>>
+
+    for {opts, expected_item} <- [
+          {[], item},
+          {[encode_key: true], item},
+          {[jsonable: true], json_item},
+          {[jsonable: true, encode_key: false], json_item},
+          {[jsonable: true, encode_key: true], json_item}
+        ] do
+      items = [item, raw_item, item]
+      assert Api.lpush(key, items, opts) == ["LPUSH", key, expected_item, raw_item, expected_item]
+      assert Api.rpush(key, items, opts) == ["RPUSH", key, expected_item, raw_item, expected_item]
+    end
+  end
+
+  test "list command vectors preserve raw binary key and element bytes with both JSON options" do
+    key = <<255, 0, 128>>
+    item = <<128, 0, 254>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.lpush(key, [item], opts) == ["LPUSH", key, item]
+    assert Api.rpush(key, [item], opts) == ["RPUSH", key, item]
+    assert Api.lrange(key, 0, -1, opts) == ["LRANGE", key, 0, -1]
+  end
+
   test "lrem/3" do
     assert ["LREM", "key:1", 1, "1"] == Api.lrem("key:1", 1, "1")
+  end
+
+  test "lset and lrem encode map keys only with both JSON options" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+
+    for {opts, expected_key} <- [
+          {[], key},
+          {[encode_key: true], key},
+          {[jsonable: true], key},
+          {[jsonable: true, encode_key: false], key},
+          {[jsonable: true, encode_key: true], json_key}
+        ] do
+      assert Api.lset(key, -2, "value", opts) == ["LSET", expected_key, -2, "value"]
+      assert Api.lrem(key, 2, "value", opts) == ["LREM", expected_key, 2, "value"]
+    end
+  end
+
+  test "lset and lrem encode map elements independently of encode_key" do
+    key = "list:elements"
+    item = %{"item" => "alpha"}
+    json_item = ~s({"item":"alpha"})
+
+    for {opts, expected_item} <- [
+          {[], item},
+          {[encode_key: true], item},
+          {[jsonable: true], json_item},
+          {[jsonable: true, encode_key: false], json_item},
+          {[jsonable: true, encode_key: true], json_item}
+        ] do
+      assert Api.lset(key, 2, item, opts) == ["LSET", key, 2, expected_item]
+      assert Api.lrem(key, -2, item, opts) == ["LREM", key, -2, expected_item]
+    end
+  end
+
+  test "lset and lrem preserve raw binary keys and elements" do
+    key = <<255, 0, 128>>
+    item = <<128, 0, 254>>
+
+    for opts <- [[], [jsonable: true, encode_key: true]] do
+      assert Api.lset(key, -1, item, opts) == ["LSET", key, -1, item]
+      assert Api.lrem(key, 0, item, opts) == ["LREM", key, 0, item]
+    end
   end
 
   test "sadd/2" do
@@ -127,6 +352,48 @@ defmodule Rediscl.Query.ApiTest do
 
   test "scard/1" do
     assert ["SCARD", "key:1"] == Api.scard("key:1")
+  end
+
+  test "set command vectors leave map keys raw without jsonable" do
+    key = %{"id" => 1}
+    members = ["alpha", "beta"]
+
+    for opts <- [[], [encode_key: true]] do
+      assert Api.sadd(key, members, opts) == ["SADD", key, "alpha", "beta"]
+      assert Api.smembers(key, opts) == ["SMEMBERS", key]
+      assert Api.scard(key, opts) == ["SCARD", key]
+    end
+  end
+
+  test "jsonable encodes map keys for SMEMBERS and SCARD without encode_key" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+    members = ["alpha", "beta"]
+
+    for opts <- [[jsonable: true], [jsonable: true, encode_key: false]] do
+      assert Api.sadd(key, members, opts) == ["SADD", key, "alpha", "beta"]
+      assert Api.smembers(key, opts) == ["SMEMBERS", json_key]
+      assert Api.scard(key, opts) == ["SCARD", json_key]
+    end
+  end
+
+  test "both JSON key options encode map keys for SADD, SMEMBERS and SCARD" do
+    key = %{"id" => 1}
+    json_key = ~s({"id":1})
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.sadd(key, ["alpha", "beta"], opts) == ["SADD", json_key, "alpha", "beta"]
+    assert Api.smembers(key, opts) == ["SMEMBERS", json_key]
+    assert Api.scard(key, opts) == ["SCARD", json_key]
+  end
+
+  test "set command vectors preserve raw binary key bytes with both JSON key options" do
+    key = <<255, 0, 128>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.sadd(key, ["alpha", "beta"], opts) == ["SADD", key, "alpha", "beta"]
+    assert Api.smembers(key, opts) == ["SMEMBERS", key]
+    assert Api.scard(key, opts) == ["SCARD", key]
   end
 
   test "sdiff/1" do
@@ -208,6 +475,55 @@ defmodule Rediscl.Query.ApiTest do
   test "zcard/1" do
     assert ["ZCARD", "key:1"] ==
              Api.zcard("key:1")
+  end
+
+  test "sorted set vectors keep map keys and members raw without jsonable" do
+    key = %{"id" => 1}
+    member = %{"member" => "alpha"}
+
+    for opts <- [[], [encode_key: true]] do
+      assert Api.zadd(key, 4, member, opts) == ["ZADD", key, 4, member]
+      assert Api.zrange(key, 0, -1, opts) == ["ZRANGE", key, 0, -1]
+      assert Api.zscore(key, member, opts) == ["ZSCORE", key, member]
+      assert Api.zcard(key, opts) == ["ZCARD", key]
+    end
+  end
+
+  test "jsonable alone encodes sorted set map members but not map keys" do
+    key = %{"id" => 1}
+    member = %{"member" => "alpha"}
+    json_member = ~s({"member":"alpha"})
+
+    for opts <- [[jsonable: true], [jsonable: true, encode_key: false]] do
+      assert Api.zadd(key, 4, member, opts) == ["ZADD", key, 4, json_member]
+      assert Api.zrange(key, 0, -1, opts) == ["ZRANGE", key, 0, -1]
+      assert Api.zscore(key, member, opts) == ["ZSCORE", key, json_member]
+      assert Api.zcard(key, opts) == ["ZCARD", key]
+    end
+  end
+
+  test "both JSON key options encode sorted set map keys and members" do
+    key = %{"id" => 1}
+    member = %{"member" => "alpha"}
+    json_key = ~s({"id":1})
+    json_member = ~s({"member":"alpha"})
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.zadd(key, 4, member, opts) == ["ZADD", json_key, 4, json_member]
+    assert Api.zrange(key, 0, -1, opts) == ["ZRANGE", json_key, 0, -1]
+    assert Api.zscore(key, member, opts) == ["ZSCORE", json_key, json_member]
+    assert Api.zcard(key, opts) == ["ZCARD", json_key]
+  end
+
+  test "sorted set vectors preserve raw binary key and member bytes with both JSON options" do
+    key = <<255, 0, 128>>
+    member = <<128, 0, 254>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.zadd(key, 4, member, opts) == ["ZADD", key, 4, member]
+    assert Api.zrange(key, 0, -1, opts) == ["ZRANGE", key, 0, -1]
+    assert Api.zscore(key, member, opts) == ["ZSCORE", key, member]
+    assert Api.zcard(key, opts) == ["ZCARD", key]
   end
 
   test "zcount/3" do

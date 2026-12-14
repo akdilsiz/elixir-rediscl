@@ -46,11 +46,28 @@ not a higher minimum for applications using the library.
 
 ## Roadmap
 
-1. **Preserve pipeline order.** Add an opt-in builder that keeps repeated commands in order and sends the supplied value to `APPEND`. Keep the existing builder unchanged.
-2. **Distinguish command errors from connection failures.** Let callers identify which commands failed and when a write may have reached the server. Never automatically retry a write whose outcome is unknown.
-3. **Own the Valkey connection layer.** Build a standalone RESP2 driver on Erlang/OTP. Remove `:eredis` once the replacement passes the existing API and reconnect tests against both Valkey and Redis.
-4. **Add Valkey Cluster support.** Route single-key commands to the node that owns the key's hash slot, refresh the slot map on `MOVED`, and follow temporary `ASK` redirects during resharding.
-5. **Expand command coverage and documentation.** Add missing commands with examples and tests against both servers. Evaluate Sentinel-based failover separately from Cluster support.
+Checked items are implemented in this repository, not necessarily in the
+latest Hex release.
+
+- [x] **Preserve pipeline order.** `Rediscl.Query.Pipe.build_ordered/1` keeps
+  repeated commands in order and uses the supplied `APPEND` value. The
+  original builder is unchanged.
+- [x] **Distinguish command errors from connection failures.**
+  `Rediscl.Query.pipe_results/1` keeps each command's status in its reply
+  slot. A connection failure can leave a write's outcome unknown. Rediscl
+  does not retry it automatically.
+- [x] **Count set and sorted set members in ordered pipelines.** Use
+  `Rediscl.Query.Pipe.build_ordered([scard: key], cardinality: true)` for a
+  set or `zcard: key` for a sorted set. Both accept binary keys.
+- [ ] **Expand command coverage and documentation.** Add the remaining
+  commands with examples and tests against both Valkey and Redis.
+- [ ] **Own the Valkey connection layer.** Build a standalone RESP2 driver
+  on Erlang/OTP. Remove `:eredis` once the replacement passes API and
+  reconnect tests against both servers.
+- [ ] **Add Valkey Cluster support.** Route single-key commands by hash slot,
+  refresh the slot map on `MOVED`, and follow temporary `ASK` redirects
+  during resharding.
+- [ ] **Evaluate Sentinel failover** separately from Cluster support.
 
 ## Installation
 [available in Hex](https://hex.pm/packages/rediscl), the package can be installed
@@ -59,7 +76,7 @@ by adding `rediscl` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 1.1.0"}
+    {:rediscl, "~> 1.2.0"}
   ]
 end
 ```
