@@ -1741,6 +1741,59 @@ defmodule Rediscl.QueryTest do
       )
   end
 
+  test "MSET overwrites an existing key and creates a new key without changing value bytes" do
+    owned = key("mset-overwrite-existing")
+    fresh = key("mset-create-fresh")
+    raw_value = <<0, 255, 13, 10>>
+
+    assert Query.set(owned, "old") == {:ok, "OK"}
+    assert Query.exists(fresh) == {:ok, "0"}
+
+    assert Query.mset([owned, "replacement", fresh, raw_value]) == {:ok, "OK"}
+    assert Query.get(owned) == {:ok, "replacement"}
+    assert Query.get(fresh) == {:ok, raw_value}
+  end
+
+  test "MSETNX writes every pair when all keys are missing" do
+    first = key("msetnx-missing-first")
+    last = key("msetnx-missing-last")
+
+    assert Query.exists(first) == {:ok, "0"}
+    assert Query.exists(last) == {:ok, "0"}
+
+    assert Query.mset_nx([first, "first value", last, "last value"]) == {:ok, "1"}
+    assert Query.get(first) == {:ok, "first value"}
+    assert Query.get(last) == {:ok, "last value"}
+  end
+
+  test "MSETNX leaves both neighbors missing when the middle key exists" do
+    first = key("msetnx-conflict-first")
+    owned = key("msetnx-conflict-middle")
+    last = key("msetnx-conflict-last")
+
+    assert Query.set(owned, "old") == {:ok, "OK"}
+
+    pairs = [first, "first candidate", owned, "middle candidate", last, "last candidate"]
+    assert Query.mset_nx(pairs) == {:ok, "0"}
+
+    assert Query.get(first) == {:error, :undefined}
+    assert Query.get(owned) == {:ok, "old"}
+    assert Query.get(last) == {:error, :undefined}
+  end
+
+  test "MSETNX with jsonable stores maps as JSON and preserves binary bytes" do
+    owned = key(%{})
+    binary_key = key("msetnx-jsonable-binary")
+    map_value = %{"value" => "json payload"}
+    binary_value = <<255, 0, 13, 10>>
+
+    pairs = [owned, map_value, binary_key, binary_value]
+    assert Query.mset_nx(pairs, jsonable: true) == {:ok, "1"}
+
+    assert Query.get(Jason.encode!(owned)) == {:ok, Jason.encode!(map_value)}
+    assert Query.get(binary_key) == {:ok, binary_value}
+  end
+
   test "del/1 with given key" do
     {:ok, "OK"} = Query.set(key("test:7"), "test7value")
 

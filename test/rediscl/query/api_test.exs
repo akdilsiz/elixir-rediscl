@@ -181,6 +181,22 @@ defmodule Rediscl.Query.ApiTest do
              Api.mset([%{key: 1}, "value1", %{key: 2}, %{value: 2}], [{:jsonable, true}])
   end
 
+  test "MSETNX with jsonable encodes maps and preserves binary bytes" do
+    map_key = %{"key" => "json"}
+    map_value = %{"value" => "encoded"}
+    binary_key = <<0, 255, 13, 10>>
+    binary_value = <<255, 0, 10, 13>>
+
+    assert Api.mset_nx([map_key, map_value, binary_key, binary_value], jsonable: true) ==
+             ["MSETNX", Jason.encode!(map_key), Jason.encode!(map_value), binary_key, binary_value]
+  end
+
+  test "MSET leaves maps unchanged with encode_key alone" do
+    pairs = [%{"key" => "raw"}, %{"value" => "unchanged"}]
+
+    assert Api.mset(pairs, encode_key: true) == ["MSET" | pairs]
+  end
+
   test "mget/1" do
     assert ["MGET", "key:1", "key:2"] == Api.mget(["key:1", "key:2"])
   end
