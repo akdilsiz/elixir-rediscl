@@ -8,10 +8,11 @@ defmodule RedisclTest do
 
   alias Rediscl.Connection
   alias Rediscl.Query
+  alias Rediscl.Superv
   alias Rediscl.Work
 
   test "stop shuts down an unnamed supervisor normally with either arity" do
-    for stop <- [&Rediscl.Superv.stop/1, &Rediscl.Superv.stop(&1, 1_000)] do
+    for stop <- [&Superv.stop/1, &Superv.stop(&1, 1_000)] do
       {:ok, pid} = Supervisor.start_link([], strategy: :one_for_one)
       ref = Process.monitor(pid)
 
