@@ -76,7 +76,7 @@ by adding `rediscl` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 1.2.0"}
+    {:rediscl, "~> 1.3.0"}
   ]
 end
 ```
@@ -88,13 +88,27 @@ four out of four paced startup runs. The last `PONG` arrived after **24.90 s**
 on average, including 20.47 s of scheduled pauses and sequential checks.
 
 This was the largest pool tested, not a throughput measurement or a
-recommended pool size. Pacing is part of the benchmark, not the client.
+recommended pool size. The benchmark uses its own pacing harness.
 Rediscl still defaults to 15 workers plus 2 overflow workers.
 
 [Method and results](docs/benchmarks.md) · [Benchmark scripts](docs/benchmarks/)
 
 ## Documentation
 [available HexDocs](https://hexdocs.pm/rediscl).
+
+## Optional pool startup pacing
+
+To spread out connection attempts when starting a large pool, configure
+Rediscl before the application starts:
+
+```elixir
+config :rediscl, pool_startup: [batch_size: 16, interval_ms: 10]
+```
+
+This pauses for 10 ms before workers 17, 33 and so on. It adds no delay to
+an initial pool of 15 workers. Overflow and individual replacements are not
+paced. Omit the option or use `:disabled` (the default) to start without
+pauses. See [startup behavior and limits](docs/benchmarks.md#optional-pacing-in-the-application-pool).
 
 ## Configuration
 
