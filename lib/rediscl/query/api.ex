@@ -1,11 +1,41 @@
 defmodule Rediscl.Query.Api do
   @moduledoc """
-  	Query api funcs
+  Builds command vectors for `:eredis` without contacting a server.
+
+  The first element is the command name. The remaining elements are arguments,
+  not a server reply. These builders do not validate command syntax, check
+  server support or guarantee that a command will run.
+
+      alias Rediscl.Query.Api
+      Api.set_ex("color", 30, "blue") == ["SETEX", "color", 30, "blue"]
+
+  JSON conversion is off by default. With `jsonable: true`, the fields named
+  in each function's documentation go through `Rediscl.Query.Util.to_jstring/2`.
+  `json_opts` supplies encoder options, not extra command arguments. Maps become
+  JSON, but binaries and integers pass through. Lists are converted element by
+  element, not encoded as a single JSON array. Encoding can raise.
+
+  For example, with the default encoder, `set/3` converts a map value while
+  leaving the key alone. To convert the key too, add `encode_key: true`.
+
+      Api.set("item", %{id: 7}, jsonable: true) == ["SET", "item", ~s({"id":7})]
+
+  Use a list wherever a builder appends multiple arguments with `++`. A
+  non-list tail can produce an improper list rather than a single argument.
   """
 
   import Rediscl.Query.Util, only: [to_jstring: 2]
 
-  @doc ""
+  @doc """
+  Prepends the supplied command name to its arguments in order.
+
+  By default a non-list argument is wrapped in a list. With `jsonable: true`,
+  the converted result is appended directly, so pass a list even for one
+  argument.
+
+      Rediscl.Query.Api.command("ECHO", ["hello"]) ==
+        ["ECHO", "hello"]
+  """
   @spec command(String.t(), List.t(), Keyword.t()) :: List.t()
   def command(command, key_or_keys, opts \\ []) do
     [command] ++
@@ -20,13 +50,25 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds a one-element vector for a command with no arguments.
+
+      Rediscl.Query.Api.command("PING") ==
+        ["PING"]
+  """
   @spec command(String.t()) :: List.t()
   def command(command) do
     [command]
   end
 
-  @doc ""
+  @doc """
+  Builds `EXISTS` to check one key. A list stays in one argument slot.
+
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.exists("item") ==
+        ["EXISTS", "item"]
+  """
   @spec exists(String.t() | List.t() | Map.t(), Keyword.t()) :: List.t()
   def exists(key, opts \\ []) do
     [
@@ -39,7 +81,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `APPEND` with the key followed by the suffix to append.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.append("title", "!") ==
+        ["APPEND", "title", "!"]
+  """
   @spec append(String.t() | List.t() | Map.t(), String.t() | List.t() | Map.t(), Keyword.t()) ::
           List.t()
   def append(key, value, opts \\ []) do
@@ -59,7 +109,16 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SET` with the key followed by one value. A list value stays in one
+  slot.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.set("color", "blue") ==
+        ["SET", "color", "blue"]
+  """
   @spec set(String.t() | List.t() | Map.t(), String.t() | List.t() | Map.t(), Keyword.t()) ::
           List.t()
   def set(key, value, opts \\ []) do
@@ -79,7 +138,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SETEX` with the lifetime in seconds between the key and value.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.set_ex("color", 30, "blue") ==
+        ["SETEX", "color", 30, "blue"]
+  """
   @spec set_ex(
           String.t() | List.t() | Map.t(),
           Integer.t(),
@@ -105,7 +172,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SETNX` with a key and value for a write only if the key is absent.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.set_nx("color", "blue") ==
+        ["SETNX", "color", "blue"]
+  """
   @spec set_nx(
           String.t() | List.t() | Map.t(),
           String.t() | List.t() | Map.t() | Integer.t(),
@@ -129,7 +204,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SETRANGE` with the byte offset before the replacement value.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.set_range("title", 2, "ab") ==
+        ["SETRANGE", "title", 2, "ab"]
+  """
   @spec set_range(
           String.t() | List.t() | Map.t(),
           Integer.t(),
@@ -155,7 +238,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `PSETEX` with the lifetime in milliseconds between the key and value.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.pset_ex("color", 500, "blue") ==
+        ["PSETEX", "color", 500, "blue"]
+  """
   @spec pset_ex(String.t(), Integer.t(), String.t() | Integer.t(), Keyword.t()) :: List.t()
   def pset_ex(key, milisecond, value, opts \\ []) do
     [
@@ -175,7 +266,14 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `GET` to read the string at a single key.
+
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.get("color") ==
+        ["GET", "color"]
+  """
   @spec get(String.t(), Keyword.t()) :: List.t()
   def get(key, opts \\ []) do
     [
@@ -188,7 +286,14 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `GETRANGE` with the key and inclusive start and stop byte offsets.
+
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.get_range("title", 0, 3) ==
+        ["GETRANGE", "title", 0, 3]
+  """
   @spec get_range(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
   def get_range(key, start, stop, opts \\ []) do
     [
@@ -203,7 +308,16 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `GETSET` with the key and replacement value to request the previous
+  value.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.get_set("color", "red") ==
+        ["GETSET", "color", "red"]
+  """
   @spec get_set(String.t(), String.t(), Keyword.t()) :: List.t()
   def get_set(key, value, opts \\ []) do
     [
@@ -222,7 +336,14 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `STRLEN` to request the byte length of a string.
+
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.strlen("color") ==
+        ["STRLEN", "color"]
+  """
   @spec strlen(String.t(), Keyword.t()) :: List.t()
   def strlen(key, opts \\ []) do
     [
@@ -235,7 +356,14 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `INCR` to increase a counter by one, with no amount argument.
+
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.incr("visits") ==
+        ["INCR", "visits"]
+  """
   @spec incr(String.t(), Keyword.t()) :: List.t()
   def incr(key, opts \\ []) do
     [
@@ -248,7 +376,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `INCRBY` with the key followed by an integer increment, passed
+  through unchanged.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.incr_by("visits", 3) ==
+        ["INCRBY", "visits", 3]
+  """
   @spec incr_by(String.t(), Integer.t(), Keyword.t()) :: List.t()
   def incr_by(key, value, opts \\ []) do
     [
@@ -263,7 +399,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `INCRBYFLOAT` with the key followed by a floating-point increment,
+  passed through unchanged.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.incr_by_float("price", "0.25") ==
+        ["INCRBYFLOAT", "price", "0.25"]
+  """
   @spec incr_by_float(String.t(), String.t(), Keyword.t()) :: List.t()
   def incr_by_float(key, value, opts \\ []) do
     [
@@ -278,7 +422,14 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `DECR` to decrease a counter by one, with no amount argument.
+
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.decr("stock") ==
+        ["DECR", "stock"]
+  """
   @spec decr(String.t(), Keyword.t()) :: List.t()
   def decr(key, opts \\ []) do
     [
@@ -291,7 +442,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `DECRBY` with the key followed by a decrement, passed through
+  unchanged.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.decr_by("stock", 2) ==
+        ["DECRBY", "stock", 2]
+  """
   @spec decr_by(String.t(), Integer.t(), Keyword.t()) :: List.t()
   def decr_by(key, decrement, opts \\ []) do
     [
@@ -306,7 +465,16 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `MSET` for a multi-key write. Supply a flat list of alternating keys
+  and values.
+
+  `jsonable: true` converts both keys and values element by element. The
+  builder does not pair entries or check the list length.
+
+      Rediscl.Query.Api.mset(["a", 1, "b", 2]) ==
+        ["MSET", "a", 1, "b", 2]
+  """
   @spec mset(List.t(), Keyword.t()) :: List.t()
   def mset(keys_and_values, opts \\ []) do
     ["MSET"] ++
@@ -317,7 +485,16 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `MSETNX` for a write only if all keys are absent. Supply a flat list
+  of alternating keys and values.
+
+  `jsonable: true` converts both keys and values element by element. The
+  builder does not pair entries or check the list length.
+
+      Rediscl.Query.Api.mset_nx(["a", 1, "b", 2]) ==
+        ["MSETNX", "a", 1, "b", 2]
+  """
   @spec mset_nx(List.t(), Keyword.t()) :: List.t()
   def mset_nx(keys_and_values, opts \\ []) do
     ["MSETNX"] ++
@@ -328,7 +505,15 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `MGET` with one argument per key in the requested read order.
+
+  `jsonable: true` converts the key list element by element, without
+  `:encode_key`.
+
+      Rediscl.Query.Api.mget(["a", "b"]) ==
+        ["MGET", "a", "b"]
+  """
   @spec mget(List.t(), Keyword.t()) :: List.t()
   def mget(keys, opts \\ []) do
     ["MGET"] ++
@@ -339,7 +524,16 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `DEL` for one key or a list of keys. Each list entry becomes a
+  separate argument.
+
+  `jsonable: true` converts the single key or each list entry without
+  `:encode_key`.
+
+      Rediscl.Query.Api.del(["a", "b"]) ==
+        ["DEL", "a", "b"]
+  """
   @spec del(List.t() | Map.t() | String.t(), Keyword.t()) :: List.t()
   def del(keys, opts \\ []) do
     del_q(keys, opts)
@@ -365,7 +559,16 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `LPUSH` for insertion at the head. Pass a list even for one item;
+  entries follow the key in input order.
+
+  `jsonable: true` converts the list entries. Add `encode_key: true` to
+  convert the key too.
+
+      Rediscl.Query.Api.lpush("queue", ["a", "b"]) ==
+        ["LPUSH", "queue", "a", "b"]
+  """
   @spec lpush(String.t(), List.t(), Keyword.t()) :: List.t()
   def lpush(key, values, opts \\ []) do
     [
@@ -384,7 +587,16 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `RPUSH` for insertion at the tail. Pass a list even for one item;
+  entries follow the key in input order.
+
+  `jsonable: true` converts the list entries. Add `encode_key: true` to
+  convert the key too.
+
+      Rediscl.Query.Api.rpush("queue", ["a", "b"]) ==
+        ["RPUSH", "queue", "a", "b"]
+  """
   @spec rpush(String.t(), List.t(), Keyword.t()) :: List.t()
   def rpush(key, values, opts \\ []) do
     [
@@ -403,7 +615,15 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `LSET` with the list key, index and replacement value.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.lset("queue", 1, "job") ==
+        ["LSET", "queue", 1, "job"]
+  """
   @spec lset(String.t(), Integer.t(), String.t()) :: List.t()
   def lset(key, index, value, opts \\ []) do
     [
@@ -423,7 +643,14 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `LRANGE` with the list key and inclusive start and stop indices.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.lrange("queue", 0, -1) ==
+        ["LRANGE", "queue", 0, -1]
+  """
   @spec lrange(
           String.t() | List.t() | Map.t(),
           Integer.t(),
@@ -445,7 +672,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `LREM` with the signed removal count before the value to match.
+
+  `jsonable: true` converts the value. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.lrem("queue", -1, "job") ==
+        ["LREM", "queue", -1, "job"]
+  """
   @spec lrem(String.t(), Integer.t(), String.t(), Keyword.t()) :: List.t()
   def lrem(key, count, value, opts \\ []) do
     [
@@ -465,7 +700,16 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SADD` for adding set members. Pass a list even for one item; entries
+  follow the key in input order.
+
+  `jsonable: true` converts the list entries. Add `encode_key: true` to
+  convert the key too.
+
+      Rediscl.Query.Api.sadd("tags", ["a", "b"]) ==
+        ["SADD", "tags", "a", "b"]
+  """
   @spec sadd(String.t() | List.t() | Map.t(), String.t() | List.t() | Map.t(), Keyword.t()) ::
           List.t()
   def sadd(key, values, opts \\ []) do
@@ -485,7 +729,14 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `SCARD` to request the number of members in a set.
+
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.scard("tags") ==
+        ["SCARD", "tags"]
+  """
   @spec scard(String.t() | List.t() | Map.t(), Keyword.t()) :: List.t()
   def scard(key, opts \\ []) do
     [
@@ -498,7 +749,15 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SDIFF` with the base set first, then the sets to subtract.
+
+  `jsonable: true` converts the key list element by element, without
+  `:encode_key`.
+
+      Rediscl.Query.Api.sdiff(["a", "b"]) ==
+        ["SDIFF", "a", "b"]
+  """
   @spec sdiff(List.t(), Keyword.t()) :: List.t()
   def sdiff(keys, opts \\ []) do
     ["SDIFF"] ++
@@ -509,7 +768,16 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `SDIFFSTORE` with the destination, the base set and then the sets to
+  subtract.
+
+  `jsonable: true` converts the source keys. Add `encode_key: true` to convert
+  the destination too.
+
+      Rediscl.Query.Api.sdiffstore("out", ["a", "b"]) ==
+        ["SDIFFSTORE", "out", "a", "b"]
+  """
   @spec sdiffstore(String.t() | List.t() | Map.t(), List.t(), Keyword.t()) :: List.t()
   def sdiffstore(key, keys, opts \\ []) do
     [
@@ -528,7 +796,15 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `SINTER` with the source keys for a set intersection.
+
+  `jsonable: true` converts the key list element by element, without
+  `:encode_key`.
+
+      Rediscl.Query.Api.sinter(["a", "b"]) ==
+        ["SINTER", "a", "b"]
+  """
   @spec sinter(List.t(), Keyword.t()) :: List.t()
   def sinter(keys, opts \\ []) do
     ["SINTER"] ++
@@ -539,7 +815,15 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `SINTERSTORE` with the destination before the sets to intersect.
+
+  `jsonable: true` converts the source keys. Add `encode_key: true` to convert
+  the destination too.
+
+      Rediscl.Query.Api.sinterstore("out", ["a", "b"]) ==
+        ["SINTERSTORE", "out", "a", "b"]
+  """
   @spec sinterstore(String.t() | Map.t() | List.t(), List.t(), Keyword.t()) :: List.t()
   def sinterstore(key, keys, opts \\ []) do
     [
@@ -558,7 +842,15 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `SISMEMBER` with the set key followed by the member to look up.
+
+  `jsonable: true` converts the member. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.sismember("tags", "red") ==
+        ["SISMEMBER", "tags", "red"]
+  """
   @spec sismember(String.t() | List.t() | Map.t(), String.t(), Keyword.t()) :: List.t()
   def sismember(key, value, opts \\ []) do
     [
@@ -577,7 +869,14 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SMEMBERS` to request all members of a set.
+
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.smembers("tags") ==
+        ["SMEMBERS", "tags"]
+  """
   @spec smembers(String.t() | List.t() | Map.t(), Keyword.t()) :: List.t()
   def smembers(key, opts \\ []) do
     [
@@ -590,7 +889,17 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SMOVE` with the source key, destination key and member in that
+  order.
+
+  `jsonable: true` converts the member. In that mode, use `:encode_key` for
+  the source, `:encode_key_two` for the destination or `:encode_multiple_keys`
+  for both. Set the chosen flags to `true`.
+
+      Rediscl.Query.Api.smove("new", "done", "job") ==
+        ["SMOVE", "new", "done", "job"]
+  """
   @spec smove(
           String.t() | List.t() | Map.t(),
           String.t() | List.t() | Map.t(),
@@ -622,7 +931,16 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SPOP` to remove random members. The count follows the key unless
+  omitted or `nil`.
+
+  Pass `nil` as the second argument to supply options without a count.
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.spop("tags", 2) ==
+        ["SPOP", "tags", 2]
+  """
   @spec spop(String.t() | List.t() | Map.t(), Integer.t() | nil, Keyword.t()) :: List.t()
   def spop(key, count \\ nil, opts \\ []) do
     spop(key, count, opts, :in)
@@ -662,7 +980,16 @@ defmodule Rediscl.Query.Api do
   # 	end]
   # end
 
-  @doc ""
+  @doc """
+  Builds `SRANDMEMBER` to sample members without removal. The count follows
+  the key unless omitted or `nil`.
+
+  Pass `nil` as the second argument to supply options without a count.
+  `jsonable: true` converts the key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.srandmember("tags", nil, jsonable: true) ==
+        ["SRANDMEMBER", "tags"]
+  """
   @spec srandmember(String.t() | List.t() | Map.t(), Integer.t() | nil, Keyword.t()) ::
           List.t()
   def srandmember(key, count \\ nil, opts \\ []) do
@@ -692,7 +1019,16 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @doc ""
+  @doc """
+  Builds `SREM` for removing set members. Pass a list even for one item;
+  entries follow the key in input order.
+
+  `jsonable: true` converts the list entries. Add `encode_key: true` to
+  convert the key too.
+
+      Rediscl.Query.Api.srem("tags", ["a", "b"]) ==
+        ["SREM", "tags", "a", "b"]
+  """
   @spec srem(
           String.t() | List.t() | Map.t(),
           String.t() | List.t() | Map.t(),
@@ -716,7 +1052,16 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `SSCAN` with the key followed by the supplied scan arguments. Put the
+  cursor first in `values`, then any scan options.
+
+  `jsonable: true` converts the argument list element by element. Add
+  `encode_key: true` to convert the key. Integer keys always pass through.
+
+      Rediscl.Query.Api.sscan("tags", [0, "COUNT", 5]) ==
+        ["SSCAN", "tags", 0, "COUNT", 5]
+  """
   @spec sscan(String.t() | Integer.t() | List.t() | Map.t(), List.t(), Keyword.t()) ::
           List.t()
   def sscan(key, values, opts \\ []) do
@@ -740,7 +1085,15 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `SUNION` with the source keys for a set union.
+
+  `jsonable: true` converts the key list element by element, without
+  `:encode_key`.
+
+      Rediscl.Query.Api.sunion(["a", "b"]) ==
+        ["SUNION", "a", "b"]
+  """
   @spec sunion(List.t(), Keyword.t()) :: List.t()
   def sunion(keys, opts \\ []) do
     ["SUNION"] ++
@@ -751,7 +1104,16 @@ defmodule Rediscl.Query.Api do
       end
   end
 
-  @doc ""
+  @doc """
+  Builds `SUNIONSTORE` with the destination before the sets to combine.
+
+  With `jsonable: true`, `encode_key: true` converts only the destination. Use
+  `encode_multiple_keys: true` to convert both destination and sources.
+  Neither is converted by `:jsonable` alone.
+
+      Rediscl.Query.Api.sunionstore("out", ["a", "b"]) ==
+        ["SUNIONSTORE", "out", "a", "b"]
+  """
   @spec sunionstore(String.t() | List.t() | Map.t(), List.t(), Keyword.t()) :: List.t()
   def sunionstore(key, keys, opts \\ []) do
     [
@@ -773,7 +1135,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zadd :eredis query list, based on the given arguments.
+  Builds `ZADD` with the sorted set key, score and one member.
+
+  `jsonable: true` converts the member. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.zadd("scores", 8, "amy") ==
+        ["ZADD", "scores", 8, "amy"]
   """
   @spec zadd(String.t(), Integer.t(), String.t(), Keyword.t()) :: List.t()
   def zadd(key, score, value, opts \\ []) do
@@ -795,7 +1163,12 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zcard :eredis query list, based on the given arguments.
+  Builds `ZCARD` to request the number of members in a sorted set.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zcard("scores") ==
+        ["ZCARD", "scores"]
   """
   @spec zcard(String.t(), Keyword.t()) :: List.t()
   def zcard(key, opts \\ []) do
@@ -811,7 +1184,12 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zcount :eredis query list, based on the given arguments.
+  Builds `ZCOUNT` to count members between the lower and upper score bounds.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zcount("scores", 5, 10) ==
+        ["ZCOUNT", "scores", 5, 10]
   """
   @spec zcount(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
   def zcount(key, min, max, opts \\ []) do
@@ -829,7 +1207,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zincrby :eredis query list, based on the given arguments.
+  Builds `ZINCRBY` with the score increment before the member.
+
+  `jsonable: true` converts the member. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.zincrby("scores", 2, "amy") ==
+        ["ZINCRBY", "scores", 2, "amy"]
   """
   @spec zincrby(String.t(), Integer.t(), String.t(), Keyword.t()) :: List.t()
   def zincrby(key, increment, value, opts \\ []) do
@@ -851,7 +1235,14 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zinter :eredis query list, based on the given arguments.
+  Builds `ZINTER` for a sorted set intersection. The builder inserts
+  `length(keys)` before the source keys.
+
+  `jsonable: true` converts the key list element by element, without
+  `:encode_key`.
+
+      Rediscl.Query.Api.zinter(["a", "b"]) ==
+        ["ZINTER", 2, "a", "b"]
   """
   @spec zinter(List.t(), Keyword.t()) :: List.t()
   def zinter(keys, opts \\ []) do
@@ -867,7 +1258,14 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zinterstore :eredis query list, based on the given arguments.
+  Builds `ZINTERSTORE` for a sorted set intersection. The destination comes
+  first, then `length(keys)` and the source keys.
+
+  `jsonable: true` converts the source keys. Add `encode_key: true` to convert
+  the destination too.
+
+      Rediscl.Query.Api.zinterstore("out", ["a", "b"]) ==
+        ["ZINTERSTORE", "out", 2, "a", "b"]
   """
   @spec zinterstore(String.t() | List.t() | Map.t(), List.t(), Keyword.t()) :: List.t()
   def zinterstore(key, keys, opts \\ []) do
@@ -889,7 +1287,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zlexcount :eredis query list, based on the given arguments.
+  Builds `ZLEXCOUNT` to count members between two lexicographic bounds. Supply
+  any bound prefixes yourself.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zlexcount("names", "[a", "(d") ==
+        ["ZLEXCOUNT", "names", "[a", "(d"]
   """
   @spec zlexcount(String.t(), String.t(), String.t(), Keyword.t()) :: List.t()
   def zlexcount(key, min, max, opts \\ []) do
@@ -907,7 +1311,12 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrange :eredis query list, based on the given arguments.
+  Builds `ZRANGE` with the first and last ranks in ascending score order.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zrange("scores", 0, 4) ==
+        ["ZRANGE", "scores", 0, 4]
   """
   @spec zrange(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
   def zrange(key, min, max, opts \\ []) do
@@ -925,7 +1334,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrangebylex :eredis query list, based on the given arguments.
+  Builds `ZRANGEBYLEX` with the lower then upper lexicographic bound,
+  including any supplied prefixes.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zrangebylex("names", "[a", "(d") ==
+        ["ZRANGEBYLEX", "names", "[a", "(d"]
   """
   @spec zrangebylex(String.t(), String.t(), String.t(), Keyword.t()) :: List.t()
   def zrangebylex(key, min, max, opts \\ []) do
@@ -943,7 +1358,12 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrangebyscore :eredis query list, based on the given arguments.
+  Builds `ZRANGEBYSCORE` with the minimum score before the maximum score.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zrangebyscore("scores", 5, 10) ==
+        ["ZRANGEBYSCORE", "scores", 5, 10]
   """
   @spec zrangebyscore(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
   def zrangebyscore(key, min, max, opts \\ []) do
@@ -961,7 +1381,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrank :eredis query list, based on the given arguments.
+  Builds `ZRANK` to request a member’s rank in ascending score order.
+
+  `jsonable: true` converts the member. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.zrank("scores", "amy") ==
+        ["ZRANK", "scores", "amy"]
   """
   @spec zrank(String.t(), String.t(), Keyword.t()) :: List.t()
   def zrank(key, value, opts \\ []) do
@@ -982,7 +1408,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrem :eredis query list, based on the given arguments.
+  Builds `ZREM` with one member to remove after the sorted set key.
+
+  `jsonable: true` converts the member. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.zrem("scores", "amy") ==
+        ["ZREM", "scores", "amy"]
   """
   @spec zrem(String.t(), String.t(), Keyword.t()) :: List.t()
   def zrem(key, value, opts \\ []) do
@@ -1003,7 +1435,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zremrangebylex :eredis query list, based on the given arguments.
+  Builds `ZREMRANGEBYLEX` for removal between the supplied lower and upper
+  lexicographic bounds.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zremrangebylex("names", "[a", "(d") ==
+        ["ZREMRANGEBYLEX", "names", "[a", "(d"]
   """
   @spec zremrangebylex(String.t(), String.t(), String.t(), Keyword.t()) :: List.t()
   def zremrangebylex(key, min, max, opts \\ []) do
@@ -1021,7 +1459,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zremrangebyrank :eredis query list, based on the given arguments.
+  Builds `ZREMRANGEBYRANK` for removal by rank, with the start index before
+  the stop index.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zremrangebyrank("scores", 0, 4) ==
+        ["ZREMRANGEBYRANK", "scores", 0, 4]
   """
   @spec zremrangebyrank(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
   def zremrangebyrank(key, min, max, opts \\ []) do
@@ -1039,7 +1483,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zremrangebyscore :eredis query list, based on the given arguments.
+  Builds `ZREMRANGEBYSCORE` for removal by score, with the minimum before the
+  maximum.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zremrangebyscore("scores", 5, 10) ==
+        ["ZREMRANGEBYSCORE", "scores", 5, 10]
   """
   @spec zremrangebyscore(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
   def zremrangebyscore(key, min, max, opts \\ []) do
@@ -1057,7 +1507,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrevrange :eredis query list, based on the given arguments.
+  Builds `ZREVRANGE` with start and stop ranks in descending score order. The
+  builder does not swap the indices.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zrevrange("scores", 0, 4) ==
+        ["ZREVRANGE", "scores", 0, 4]
   """
   @spec zrevrange(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
   def zrevrange(key, min, max, opts \\ []) do
@@ -1075,7 +1531,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrevrangebylex :eredis query list, based on the given arguments.
+  Builds `ZREVRANGEBYLEX` with the upper lexicographic bound first and the
+  lower bound last.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zrevrangebylex("names", "(d", "[a") ==
+        ["ZREVRANGEBYLEX", "names", "(d", "[a"]
   """
   @spec zrevrangebylex(String.t(), String.t(), String.t(), Keyword.t()) :: List.t()
   def zrevrangebylex(key, max, min, opts \\ []) do
@@ -1093,7 +1555,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrevrangebyscore :eredis query list, based on the given arguments.
+  Builds `ZREVRANGEBYSCORE` with the maximum score first and the minimum score
+  last.
+
+  Key conversion requires both `jsonable: true` and `encode_key: true`.
+
+      Rediscl.Query.Api.zrevrangebyscore("scores", 10, 5) ==
+        ["ZREVRANGEBYSCORE", "scores", 10, 5]
   """
   @spec zrevrangebyscore(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
   def zrevrangebyscore(key, max, min, opts \\ []) do
@@ -1111,7 +1579,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zrevrank :eredis query list, based on the given arguments.
+  Builds `ZREVRANK` to request a member’s rank in descending score order.
+
+  `jsonable: true` converts the member. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.zrevrank("scores", "amy") ==
+        ["ZREVRANK", "scores", "amy"]
   """
   @spec zrevrank(String.t(), String.t(), Keyword.t()) :: List.t()
   def zrevrank(key, value, opts \\ []) do
@@ -1132,7 +1606,13 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zscore :eredis query list, based on the given arguments.
+  Builds `ZSCORE` with the sorted set key and the member whose score to read.
+
+  `jsonable: true` converts the member. Add `encode_key: true` to convert the
+  key too.
+
+      Rediscl.Query.Api.zscore("scores", "amy") ==
+        ["ZSCORE", "scores", "amy"]
   """
   @spec zscore(String.t(), String.t(), Keyword.t()) :: List.t()
   def zscore(key, value, opts \\ []) do
@@ -1153,7 +1633,14 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zunion :eredis query list, based on the given arguments.
+  Builds `ZUNION` for a sorted set union. The builder inserts `length(keys)`
+  before the source keys.
+
+  `jsonable: true` converts the key list element by element, without
+  `:encode_key`.
+
+      Rediscl.Query.Api.zunion(["a", "b"]) ==
+        ["ZUNION", 2, "a", "b"]
   """
   @spec zunion(List.t(), Keyword.t()) :: List.t()
   def zunion(keys, opts \\ []) do
@@ -1169,7 +1656,14 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zunionstore :eredis query list, based on the given arguments.
+  Builds `ZUNIONSTORE` for a sorted set union. The destination comes first,
+  then `length(keys)` and the source keys.
+
+  `jsonable: true` converts the source keys. Add `encode_key: true` to convert
+  the destination too.
+
+      Rediscl.Query.Api.zunionstore("out", ["a", "b"]) ==
+        ["ZUNIONSTORE", "out", 2, "a", "b"]
   """
   @spec zunionstore(String.t() | List.t() | Map.t(), List.t(), Keyword.t()) :: List.t()
   def zunionstore(key, keys, opts \\ []) do
@@ -1191,7 +1685,14 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
-    Creates the zscan :eredis query list, based on the given arguments.
+  Builds `ZSCAN` with the key followed by the supplied scan arguments. Put the
+  cursor first in `values`, then any scan options.
+
+  `jsonable: true` converts the argument list element by element. Add
+  `encode_key: true` to convert the key. Integer keys always pass through.
+
+      Rediscl.Query.Api.zscan("tags", [0, "COUNT", 5]) ==
+        ["ZSCAN", "tags", 0, "COUNT", 5]
   """
   @spec zscan(String.t() | Integer.t() | List.t() | Map.t(), List.t(), Keyword.t()) ::
           List.t()

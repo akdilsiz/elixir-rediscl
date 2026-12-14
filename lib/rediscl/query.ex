@@ -71,13 +71,34 @@ defmodule Rediscl.Query do
     do: raise(ArgumentError, "expected a proper list of command vectors")
 
   @doc """
-    Run a command with key
+  Runs a command with one argument or a list of arguments in server order.
+  The command name is separate from the arguments. Returns `{:ok, value}`
+  or `{:error, reason}`. A missing GET returns `{:error, :undefined}`.
+
+  With `jsonable: true`, always pass a list, even for one argument. Each
+  binary or integer passes through unchanged. Other elements, including map
+  keys, are JSON encoded without requiring `encode_key: true`. Use
+  `json_response: true` separately to decode a JSON reply.
+
+  ## Examples
+
+  Suppose `"message"` contains `"blue"`:
+
+      Rediscl.Query.command("GET", "message")              # => {:ok, "blue"}
+      Rediscl.Query.command("GETRANGE", ["message", 0, 1]) # => {:ok, "bl"}
+      Rediscl.Query.command("GET", ["message"], jsonable: true)
+      # => {:ok, "blue"}
   """
   def command(command, key, opts \\ []),
     do: query(Api.command(command, key, opts), opts)
 
   @doc """
-    Run a command
+  Runs a command without arguments. Use `command/2` or `command/3` to
+  supply arguments.
+
+  ## Examples
+
+      Rediscl.Query.command("PING") # => {:ok, "PONG"}
   """
   def command(command), do: query(Api.command(command))
 
@@ -852,25 +873,111 @@ defmodule Rediscl.Query do
   def smove(key_one, key_two, value, opts \\ []),
     do: query(Api.smove(key_one, key_two, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Removes and returns random members of a set.
+
+  Omit `count` or pass `nil` for one member as a binary, or
+  `{:error, :undefined}` if the key is missing. A positive count returns a
+  list of up to that many distinct members in no particular order. A count
+  of zero removes nothing. Zero and a missing key with a count both return
+  `{:ok, []}`. The server rejects negative counts.
+
+  With `jsonable: true`, SPOP encodes a map key without `encode_key: true`.
+  Binary keys pass through unchanged. Replies are raw by default.
+
+  ## Examples
+
+  Starting with a missing key, use one member so the choice is predictable:
+
+      key = %{"palette" => 5}
+      opts = [jsonable: true]
+      Rediscl.Query.sadd(key, "blue", encode_key: true, jsonable: true) # => {:ok, "1"}
+      Rediscl.Query.spop(key, 0, opts)   # => {:ok, []}
+      Rediscl.Query.spop(key, 2, opts)   # => {:ok, ["blue"]}
+      Rediscl.Query.spop(key, 1, opts)   # => {:ok, []}
+      Rediscl.Query.spop(key, nil, opts) # => {:error, :undefined}
+  """
   def spop(key, count \\ nil, opts \\ []),
     do: query(Api.spop(key, count, opts), opts)
 
   # @doc ""
   # def spop(key, opts \\ []), do: query(Api.spop(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Samples random members without removing them.
+
+  Omit `count` or pass `nil` for one member as a binary. A positive count
+  returns a list of up to that many distinct members. A negative count draws
+  `abs(count)` times with replacement from a nonempty set. Zero returns
+  `{:ok, []}`. A missing key returns `{:error, :undefined}` without a count
+  and `{:ok, []}` with any integer count.
+
+  With `jsonable: true`, SRANDMEMBER encodes a map key without requiring
+  `encode_key: true`. Binary keys pass through unchanged. Members are raw
+  binaries by default, even when stored as JSON.
+
+  ## Examples
+
+  Suppose `"colors"` contains only `"blue"`:
+
+      Rediscl.Query.srandmember("colors")     # => {:ok, "blue"}
+      Rediscl.Query.srandmember("colors", 2)  # => {:ok, ["blue"]}
+      Rediscl.Query.srandmember("colors", 0)  # => {:ok, []}
+      Rediscl.Query.srandmember("colors", -2) # => {:ok, ["blue", "blue"]}
+      Rediscl.Query.smembers("colors")        # => {:ok, ["blue"]}
+  """
   def srandmember(key, count \\ nil, opts \\ []),
     do: query(Api.srandmember(key, count, opts), opts)
 
   # @doc ""
   # def srandmember(key, opts \\ []), do: query(Api.srandmember(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Removes one member or a list of members from a set. The default reply
+  contains the number actually removed as a binary. Missing members and
+  repeated arguments do not increase the count. Removing the last member
+  removes the key. A missing key returns `{:ok, "0"}`.
+
+  Matching is byte for byte. Use `jsonable: true` to encode map members.
+  A map key also requires `encode_key: true`. Binary keys and members pass
+  through unchanged.
+
+  ## Examples
+
+  Starting with a missing key:
+
+      key = %{"palette" => 6}
+      member = %{"color" => "red"}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.sadd(key, [member, "blue"], opts)       # => {:ok, "2"}
+      Rediscl.Query.srem(key, [member, member, "tan"], opts) # => {:ok, "1"}
+      Rediscl.Query.smembers(key, opts)                      # => {:ok, ["blue"]}
+      Rediscl.Query.srem(key, "blue", opts)                  # => {:ok, "1"}
+      Rediscl.Query.srem(key, "blue", opts)                  # => {:ok, "0"}
+  """
   def srem(key, value_or_values, opts \\ []),
     do: query(Api.srem(key, List.flatten([value_or_values]), opts), opts)
 
-  @doc ""
+  @doc """
+  Returns one page of set members as `{:ok, [next_cursor, members]}`.
+  Start with `[0]` and pass the returned binary cursor as the first element
+  of the next call's list. Stop only at `"0"`, even if a page is empty.
+  Members have no fixed order and may repeat across pages. A missing key
+  returns `{:ok, ["0", []]}`.
+
+  After the cursor, `"MATCH"` filters stored member bytes by glob pattern.
+  `"COUNT"` takes a positive integer and hints at how much work to do, not
+  how many matches to return. A map key requires both `jsonable: true` and
+  `encode_key: true`. Binary keys and patterns pass through unchanged.
+  Members are raw binaries by default.
+
+  ## Examples
+
+  Suppose `"colors"` contains only `"blue"` and fits in one page:
+
+      Rediscl.Query.sscan("colors", [0, "MATCH", "bl*", "COUNT", 10])
+      # => {:ok, ["0", ["blue"]]}
+  """
   def sscan(key, values, opts \\ []),
     do: query(Api.sscan(key, values, opts), opts)
 
@@ -1321,25 +1428,34 @@ defmodule Rediscl.Query do
     do: query(Api.zunionstore(key, keys, opts), opts)
 
   @doc """
-  Incrementally iterates sorted sets elements and associated scores.
+  Returns one page of a sorted set. The reply contains a binary cursor
+  and a flat list of alternating members and scores. Start at `0` and pass
+  the returned cursor to the next call until it is `"0"`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 1, "value2")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 1, "oldvalue1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 1, "anohter1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zscan("key, "[0, "match", "anohter*"])
-      {:ok, ["0", ["anohter1", "1"]]}
+
+  Suppose `"scores"` contains only `"alice"` with score 1 and fits in one page:
+
+      Rediscl.Query.zscan("scores", [0, "MATCH", "a*"])
+      # => {:ok, ["0", ["alice", "1"]]}
   """
   def zscan(key, values, opts \\ []),
     do: query(Api.zscan(key, values, opts), opts)
 
   @doc """
-    Pipe queries
+  Runs a list of prebuilt commands and returns `{:ok, values}` in command
+  order. This legacy interface drops each reply's `:ok` or `:error` tag.
+  An error message looks like a successful value, and a missing GET appears
+  as `:undefined`. Use `pipe_results/1` or `pipe_results/2` to keep the tags
+  and handle a driver error separately.
+
+  ## Examples
+
+  With `"message"` missing, compare the same read-only commands:
+
+      commands = [["GET", "message"], ["EXISTS", "message"]]
+      Rediscl.Query.pipe(commands)         # => {:ok, [:undefined, "0"]}
+      Rediscl.Query.pipe_results(commands) # => {:ok, [{:ok, :undefined}, {:ok, "0"}]}
   """
   def pipe(queries) when is_list(queries),
     do: parse_response(Work.query_pipe(queries), :pipe)
@@ -1440,7 +1556,18 @@ defmodule Rediscl.Query do
     end
   end
 
-  @doc ""
+  @doc """
+  Delegates to `pipe/1`. Pass a list of command vectors, not a keyword list.
+  The result is `{:ok, values}`, not a struct. Per-command status tags are
+  lost. Use `pipe_results/1` to keep them.
+
+  ## Examples
+
+  Suppose `"message"` contains `"blue"`:
+
+      commands = Rediscl.Query.Pipe.build_ordered(get: "message", get: "message")
+      Rediscl.Query.run_pipe(commands) # => {:ok, ["blue", "blue"]}
+  """
   @spec run_pipe(List.t()) :: {:ok, __MODULE__.Pipe.t()}
   def run_pipe(pipes) do
     __MODULE__.pipe(pipes)

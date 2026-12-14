@@ -1,7 +1,19 @@
 ##
 # 	Prepared by github.com/Chatatata.
 ##
-defprotocol(Rediscl.Typeable, do: def(typeof(self)))
+defprotocol Rediscl.Typeable do
+  @moduledoc """
+  Provides string labels for types with a `Rediscl.Typeable` implementation.
+  The `Decimal` implementation is defined only if the module can be loaded.
+  """
+
+  @doc """
+  Returns the implementation's label for `self`, such as `"integer"` for `7`.
+  Labels are literal: functions return `"Function"` and `NaiveDateTime` values
+  return `"naivedatime"`.
+  """
+  def typeof(self)
+end
 defimpl(Rediscl.Typeable, for: Atom, do: def(typeof(_), do: "atom"))
 defimpl(Rediscl.Typeable, for: BitString, do: def(typeof(_), do: "string"))
 defimpl(Rediscl.Typeable, for: Float, do: def(typeof(_), do: "float"))

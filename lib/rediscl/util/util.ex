@@ -1,11 +1,23 @@
 defmodule Rediscl.Query.Util do
   @moduledoc """
-  	Rediscl Utilizations
+  Converts command arguments and decodes JSON replies locally.
+
+  The `:rediscl` application selects `:json_library` at compile time (default:
+  `Jason`). Pass library options directly as `opts` to these helpers.
   """
 
   @json_library Application.compile_env(:rediscl, :json_library, Jason)
 
-  @doc ""
+  @doc """
+  Prepares a value or list of arguments for a command.
+
+  A map, including a struct, goes to `encode!/2`. In a list, binaries and
+  integers pass through and every other entry is encoded separately. All other
+  top-level inputs pass through unchanged. The encoder can raise.
+
+      Rediscl.Query.Util.to_jstring(["id", 7, true]) == ["id", 7, "true"]
+      Rediscl.Query.Util.to_jstring(true) == true
+  """
   @spec to_jstring(Any.t(), Keyword.t()) :: Any.t()
   def to_jstring(params, opts \\ []) do
     jstring(params, opts)
@@ -47,7 +59,15 @@ defmodule Rediscl.Query.Util do
     end
   end
 
-  @doc ""
+  @doc """
+  Decodes one JSON input or a list of separate JSON inputs with `decode!/2`.
+
+  A list is decoded entry by entry, in order. Invalid input can raise, so a
+  plain binary preserved by `to_jstring/2` need not round-trip.
+
+      Rediscl.Query.Util.to_any(["7", "true"]) == [7, true]
+      Rediscl.Query.Util.to_any("[7, true]") == [7, true]
+  """
   @spec to_any(Any.t(), Keyword.t()) :: Any.t()
   def to_any(params, opts \\ []) do
     any(params, opts)

@@ -1,6 +1,6 @@
 defmodule Rediscl.QueryTestStruct do
   @moduledoc """
-  	Test Struct	
+  A query test struct whose `Jason.Encoder` includes only `:key` and `:value`.
   """
   @derive {Jason.Encoder, only: [:key, :value]}
   defstruct [

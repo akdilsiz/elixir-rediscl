@@ -10,6 +10,20 @@ defmodule RedisclTest do
   alias Rediscl.Query
   alias Rediscl.Work
 
+  test "stop shuts down an unnamed supervisor normally with either arity" do
+    for stop <- [&Rediscl.Superv.stop/1, &Rediscl.Superv.stop(&1, 1_000)] do
+      {:ok, pid} = Supervisor.start_link([], strategy: :one_for_one)
+      ref = Process.monitor(pid)
+
+      try do
+        assert stop.(pid) == :ok
+        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1_000
+      after
+        if Process.alive?(pid), do: Supervisor.stop(pid)
+      end
+    end
+  end
+
   test "nonblocking queries respect pool capacity and deadlines" do
     child = ~S"""
     import ExUnit.Assertions
