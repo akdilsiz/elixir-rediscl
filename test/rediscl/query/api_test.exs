@@ -4,6 +4,44 @@ defmodule Rediscl.Query.ApiTest do
 
   alias Rediscl.Query.Api
 
+  test "builds expiration vectors with raw and JSON keys" do
+    raw = <<"expiration", 0, 255>>
+    map = %{"id" => "expiration"}
+    compact = Jason.encode!(map)
+    pretty = Jason.encode!(map, pretty: true)
+
+    for {name, command, args} <- [
+          {:ttl, "TTL", []},
+          {:pttl, "PTTL", []},
+          {:persist, "PERSIST", []},
+          {:expire, "EXPIRE", [300]},
+          {:pexpire, "PEXPIRE", [180_123]},
+          {:expire_at, "EXPIREAT", [1_900_000_000]},
+          {:pexpire_at, "PEXPIREAT", [1_900_000_000_321]}
+        ] do
+      assert apply(Api, name, [raw | args]) == [command, raw | args]
+      assert apply(Api, name, [raw | args] ++ [[jsonable: true]]) == [command, raw | args]
+
+      assert apply(Api, name, [map | args]) == [command, map | args]
+      assert apply(Api, name, [map | args] ++ [[encode_key: true]]) == [command, map | args]
+
+      assert apply(Api, name, [map | args] ++ [[jsonable: true]]) ==
+               [command, compact | args]
+
+      assert apply(Api, name, [map | args] ++ [[jsonable: true, json_opts: [pretty: true]]]) ==
+               [command, pretty | args]
+    end
+  end
+
+  test "rejects non-integer expiration arguments" do
+    for name <- [:expire, :pexpire, :expire_at, :pexpire_at],
+        duration <- [1.5, "1", nil] do
+      assert_raise FunctionClauseError, fn ->
+        apply(Api, name, ["expiration", duration])
+      end
+    end
+  end
+
   test "command/2 keys is list" do
     assert ["EXPIRE", "key:1", 16_000] == Api.command("EXPIRE", ["key:1", 16_000])
   end
@@ -215,6 +253,54 @@ defmodule Rediscl.Query.ApiTest do
              Api.del(["key:1", %{key: 2}], [{:jsonable, true}])
   end
 
+  test "builds list command vectors in Redis argument order" do
+    key = "list"
+    assert Api.llen(key) == ["LLEN", key]
+    assert Api.lindex(key, -2) == ["LINDEX", key, -2]
+    assert Api.lpop(key) == ["LPOP", key]
+    assert Api.rpop(key) == ["RPOP", key]
+    assert Api.lpop(key, 2) == ["LPOP", key, 2]
+    assert Api.rpop(key, 0) == ["RPOP", key, 0]
+    assert Api.ltrim(key, 1, -2) == ["LTRIM", key, 1, -2]
+    assert Api.linsert(key, :before, "p", "v") == ["LINSERT", key, "BEFORE", "p", "v"]
+    assert Api.linsert(key, :after, "p", "v") == ["LINSERT", key, "AFTER", "p", "v"]
+    assert Api.lpos(key, "v") == ["LPOS", key, "v"]
+  end
+
+  test "encodes list maps without changing binary arguments" do
+    key = %{"id" => "list"}
+    pivot = %{"pivot" => 1}
+    member = %{"member" => 2}
+    raw = <<"raw", 0, 255>>
+    opts = [jsonable: true, encode_key: true]
+    encoded_key = Jason.encode!(key)
+
+    assert Api.lpop(key, nil, opts) == ["LPOP", encoded_key]
+    assert Api.rpop(key, 2, opts) == ["RPOP", encoded_key, 2]
+
+    assert Api.linsert(key, :after, pivot, member, opts) ==
+             ["LINSERT", encoded_key, "AFTER", Jason.encode!(pivot), Jason.encode!(member)]
+
+    assert Api.lpos(raw, member, jsonable: true) == ["LPOS", raw, Jason.encode!(member)]
+    assert Api.linsert(raw, :before, raw, raw, opts) == ["LINSERT", raw, "BEFORE", raw, raw]
+  end
+
+  test "requires both JSON flags for map list keys" do
+    for opts <- [[], [jsonable: true], [encode_key: true]] do
+      assert_raise ArgumentError, "map list keys require jsonable: true and encode_key: true", fn ->
+        Api.llen(%{"id" => "list"}, opts)
+      end
+    end
+  end
+
+  test "requires jsonable for map list members" do
+    for opts <- [[], [encode_key: true]] do
+      assert_raise ArgumentError, "map list members require jsonable: true", fn ->
+        Api.lpos("list", %{"member" => 1}, opts)
+      end
+    end
+  end
+
   test "lpush/2" do
     assert ["LPUSH", "key:1", "1", "2", "3"] ==
              Api.lpush("key:1", ["1", "2", "3"])
@@ -344,6 +430,82 @@ defmodule Rediscl.Query.ApiTest do
       assert Api.lset(key, -1, item, opts) == ["LSET", key, -1, item]
       assert Api.lrem(key, 0, item, opts) == ["LREM", key, 0, item]
     end
+  end
+
+  test "builds hash command vectors in Redis argument order" do
+    key = "hash"
+    assert Api.hset(key, "a", "v") == ["HSET", key, "a", "v"]
+    assert Api.hget(key, "a") == ["HGET", key, "a"]
+    assert Api.hmget(key, ["b", "a", "b"]) == ["HMGET", key, "b", "a", "b"]
+    assert Api.hgetall(key) == ["HGETALL", key]
+    assert Api.hdel(key, "a") == ["HDEL", key, "a"]
+    assert Api.hdel(key, ["b", "a"]) == ["HDEL", key, "b", "a"]
+    assert Api.hexists(key, "a") == ["HEXISTS", key, "a"]
+    assert Api.hlen(key) == ["HLEN", key]
+    assert Api.hkeys(key) == ["HKEYS", key]
+    assert Api.hvals(key) == ["HVALS", key]
+    assert Api.hincrby(key, "a", -3) == ["HINCRBY", key, "a", -3]
+    assert Api.hincrbyfloat(key, "a", "-0.25") == ["HINCRBYFLOAT", key, "a", "-0.25"]
+    assert Api.hsetnx(key, "a", "v") == ["HSETNX", key, "a", "v"]
+    assert Api.hscan(key, ["0"]) == ["HSCAN", key, "0"]
+
+    assert Api.hscan(key, ["17", "MATCH", "a:*", "COUNT", "16"]) ==
+             ["HSCAN", key, "17", "MATCH", "a:*", "COUNT", "16"]
+  end
+
+  test "encodes hash maps without changing binary arguments" do
+    key = %{"id" => "hash"}
+    field = %{"field" => 1}
+    value = %{"value" => 2}
+    raw = <<"raw", 0, 255>>
+    opts = [jsonable: true, encode_key: true]
+    encoded_key = Jason.encode!(key)
+    encoded_field = Jason.encode!(field)
+
+    assert Api.hset(key, field, value, opts) ==
+             ["HSET", encoded_key, encoded_field, Jason.encode!(value)]
+
+    assert Api.hmget(key, [field, raw, field], opts) ==
+             ["HMGET", encoded_key, encoded_field, raw, encoded_field]
+
+    assert Api.hdel(key, [raw, field], opts) == ["HDEL", encoded_key, raw, encoded_field]
+    assert Api.hsetnx(raw, field, raw, jsonable: true) == ["HSETNX", raw, encoded_field, raw]
+    assert Api.hset(raw, raw, raw, opts) == ["HSET", raw, raw, raw]
+  end
+
+  test "requires both JSON flags for map hash keys" do
+    for opts <- [[], [jsonable: true], [encode_key: true]] do
+      assert_raise ArgumentError, "map hash keys require jsonable: true and encode_key: true", fn ->
+        Api.hlen(%{"id" => "hash"}, opts)
+      end
+    end
+  end
+
+  test "requires jsonable for map hash fields and values" do
+    message = "map hash fields and values require jsonable: true"
+
+    for opts <- [[], [encode_key: true]] do
+      assert_raise ArgumentError, message, fn ->
+        Api.hget("hash", %{"field" => 1}, opts)
+      end
+
+      assert_raise ArgumentError, message, fn ->
+        Api.hset("hash", "field", %{"value" => 1}, opts)
+      end
+    end
+  end
+
+  test "rejects non-binary and non-integer arguments after the HSCAN cursor" do
+    for invalid <- [:invalid, 1.5, %{}] do
+      assert_raise ArgumentError, "HSCAN arguments must be binaries or integers", fn ->
+        Api.hscan("hash", ["0", "MATCH", "*", "COUNT", invalid])
+      end
+    end
+  end
+
+  test "rejects empty field lists for HMGET and HDEL" do
+    assert_raise FunctionClauseError, fn -> Api.hmget("hash", []) end
+    assert_raise FunctionClauseError, fn -> Api.hdel("hash", []) end
   end
 
   test "sadd/2" do

@@ -82,6 +82,100 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
+  Builds `TTL` to get the remaining lifetime in seconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.ttl("sample:key") ==
+        ["TTL", "sample:key"]
+  """
+  @spec ttl(binary() | map(), keyword()) :: list()
+  def ttl(key, opts \\ []) do
+    ["TTL", expiration_key(key, opts)]
+  end
+
+  @doc """
+  Builds `PTTL` to get the remaining lifetime in milliseconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.pttl("sample:key") ==
+        ["PTTL", "sample:key"]
+  """
+  @spec pttl(binary() | map(), keyword()) :: list()
+  def pttl(key, opts \\ []) do
+    ["PTTL", expiration_key(key, opts)]
+  end
+
+  @doc """
+  Builds `PERSIST` to remove the expiration without deleting the key.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.persist("sample:key") ==
+        ["PERSIST", "sample:key"]
+  """
+  @spec persist(binary() | map(), keyword()) :: list()
+  def persist(key, opts \\ []) do
+    ["PERSIST", expiration_key(key, opts)]
+  end
+
+  @doc """
+  Builds `EXPIRE` to set a relative lifetime in seconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.expire("sample:key", 60) ==
+        ["EXPIRE", "sample:key", 60]
+  """
+  @spec expire(binary() | map(), integer(), keyword()) :: list()
+  def expire(key, seconds, opts \\ []) when is_integer(seconds) do
+    ["EXPIRE", expiration_key(key, opts), seconds]
+  end
+
+  @doc """
+  Builds `PEXPIRE` to set a relative lifetime in milliseconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.pexpire("sample:key", 1_500) ==
+        ["PEXPIRE", "sample:key", 1_500]
+  """
+  @spec pexpire(binary() | map(), integer(), keyword()) :: list()
+  def pexpire(key, milliseconds, opts \\ []) when is_integer(milliseconds) do
+    ["PEXPIRE", expiration_key(key, opts), milliseconds]
+  end
+
+  @doc """
+  Builds `EXPIREAT` to set an absolute Unix timestamp in seconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.expire_at("sample:key", 2_000_000_000) ==
+        ["EXPIREAT", "sample:key", 2_000_000_000]
+  """
+  @spec expire_at(binary() | map(), integer(), keyword()) :: list()
+  def expire_at(key, unix_seconds, opts \\ []) when is_integer(unix_seconds) do
+    ["EXPIREAT", expiration_key(key, opts), unix_seconds]
+  end
+
+  @doc """
+  Builds `PEXPIREAT` to set an absolute Unix timestamp in milliseconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.pexpire_at("sample:key", 2_000_000_000_000) ==
+        ["PEXPIREAT", "sample:key", 2_000_000_000_000]
+  """
+  @spec pexpire_at(binary() | map(), integer(), keyword()) :: list()
+  def pexpire_at(key, unix_milliseconds, opts \\ []) when is_integer(unix_milliseconds) do
+    ["PEXPIREAT", expiration_key(key, opts), unix_milliseconds]
+  end
+
+  defp expiration_key(key, _opts) when is_binary(key), do: key
+
+  defp expiration_key(key, opts) when is_map(key) do
+    if Keyword.get(opts, :jsonable, false) do
+      to_jstring(key, Keyword.get(opts, :json_opts, []))
+    else
+      key
+    end
+  end
+
+  @doc """
   Builds `APPEND` with the key followed by the suffix to append.
 
   `jsonable: true` converts the value. Add `encode_key: true` to convert the
@@ -560,6 +654,111 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
+  Builds `LLEN` for a single list key.
+
+      Rediscl.Query.Api.llen("sample:list") ==
+        ["LLEN", "sample:list"]
+  """
+  @spec llen(binary() | map(), keyword()) :: list()
+  def llen(key, opts \\ []) do
+    ["LLEN", list_key(key, opts)]
+  end
+
+  @doc """
+  Builds `LINDEX` with a zero-based index or negative offset.
+
+      Rediscl.Query.Api.lindex("sample:list", -1) ==
+        ["LINDEX", "sample:list", -1]
+  """
+  @spec lindex(binary() | map(), integer(), keyword()) :: list()
+  def lindex(key, index, opts \\ []) when is_integer(index) do
+    ["LINDEX", list_key(key, opts), index]
+  end
+
+  @doc """
+  Builds `LPOP` without a count when it is `nil`.
+
+      Rediscl.Query.Api.lpop("sample:list", 2) ==
+        ["LPOP", "sample:list", 2]
+  """
+  @spec lpop(binary() | map(), integer() | nil, keyword()) :: list()
+  def lpop(key, count \\ nil, opts \\ []) when is_nil(count) or is_integer(count) do
+    ["LPOP", list_key(key, opts) | List.wrap(count)]
+  end
+
+  @doc """
+  Builds `RPOP` without a count when it is `nil`.
+
+      Rediscl.Query.Api.rpop("sample:list", 2) ==
+        ["RPOP", "sample:list", 2]
+  """
+  @spec rpop(binary() | map(), integer() | nil, keyword()) :: list()
+  def rpop(key, count \\ nil, opts \\ []) when is_nil(count) or is_integer(count) do
+    ["RPOP", list_key(key, opts) | List.wrap(count)]
+  end
+
+  @doc """
+  Builds `LTRIM` with inclusive start and stop indexes.
+
+      Rediscl.Query.Api.ltrim("sample:list", 0, -2) ==
+        ["LTRIM", "sample:list", 0, -2]
+  """
+  @spec ltrim(binary() | map(), integer(), integer(), keyword()) :: list()
+  def ltrim(key, start, stop, opts \\ []) when is_integer(start) and is_integer(stop) do
+    ["LTRIM", list_key(key, opts), start, stop]
+  end
+
+  @doc """
+  Builds `LINSERT` before or after the first matching pivot.
+
+      Rediscl.Query.Api.linsert("sample:list", :after, "a", "b") ==
+        ["LINSERT", "sample:list", "AFTER", "a", "b"]
+  """
+  @spec linsert(
+          binary() | map(),
+          :before | :after,
+          binary() | integer() | map(),
+          binary() | integer() | map(),
+          keyword()
+        ) :: list()
+  def linsert(key, position, pivot, value, opts \\ []) when position in [:before, :after] do
+    direction = if position == :before, do: "BEFORE", else: "AFTER"
+
+    ["LINSERT", list_key(key, opts), direction, list_member(pivot, opts), list_member(value, opts)]
+  end
+
+  @doc """
+  Builds `LPOS` for the first matching member.
+
+      Rediscl.Query.Api.lpos("sample:list", "b") ==
+        ["LPOS", "sample:list", "b"]
+  """
+  @spec lpos(binary() | map(), binary() | integer() | map(), keyword()) :: list()
+  def lpos(key, value, opts \\ []) do
+    ["LPOS", list_key(key, opts), list_member(value, opts)]
+  end
+
+  defp list_key(key, _opts) when is_binary(key), do: key
+
+  defp list_key(key, opts) when is_map(key) do
+    if opts[:jsonable] == true and opts[:encode_key] == true do
+      to_jstring(key, Keyword.get(opts, :json_opts, []))
+    else
+      raise ArgumentError, "map list keys require jsonable: true and encode_key: true"
+    end
+  end
+
+  defp list_member(value, _opts) when is_binary(value) or is_integer(value), do: value
+
+  defp list_member(value, opts) when is_map(value) do
+    if opts[:jsonable] == true do
+      to_jstring(value, Keyword.get(opts, :json_opts, []))
+    else
+      raise ArgumentError, "map list members require jsonable: true"
+    end
+  end
+
+  @doc """
   Builds `LPUSH` for insertion at the head. Pass a list even for one item;
   entries follow the key in input order.
 
@@ -698,6 +897,181 @@ defmodule Rediscl.Query.Api do
         value
       end
     ]
+  end
+
+  @typep hash_arg() :: binary() | integer() | map()
+
+  @doc """
+  Builds `HSET` for one field and value.
+
+      Rediscl.Query.Api.hset("sample:hash", "color", "blue") ==
+        ["HSET", "sample:hash", "color", "blue"]
+  """
+  @spec hset(binary() | map(), hash_arg(), hash_arg(), keyword()) :: list()
+  def hset(key, field, value, opts \\ []) do
+    ["HSET", hash_key(key, opts), hash_arg(field, opts), hash_arg(value, opts)]
+  end
+
+  @doc """
+  Builds `HGET` for one field.
+
+      Rediscl.Query.Api.hget("sample:hash", "color") ==
+        ["HGET", "sample:hash", "color"]
+  """
+  @spec hget(binary() | map(), hash_arg(), keyword()) :: list()
+  def hget(key, field, opts \\ []) do
+    ["HGET", hash_key(key, opts), hash_arg(field, opts)]
+  end
+
+  @doc """
+  Builds `HMGET` in field order, preserving duplicates.
+
+      Rediscl.Query.Api.hmget("sample:hash", ["color", "size", "color"]) ==
+        ["HMGET", "sample:hash", "color", "size", "color"]
+  """
+  @spec hmget(binary() | map(), nonempty_list(hash_arg()), keyword()) :: list()
+  def hmget(key, [_ | _] = fields, opts \\ []) do
+    ["HMGET", hash_key(key, opts) | Enum.map(fields, &hash_arg(&1, opts))]
+  end
+
+  @doc """
+  Builds `HGETALL` for all fields and values.
+
+      Rediscl.Query.Api.hgetall("sample:hash") ==
+        ["HGETALL", "sample:hash"]
+  """
+  @spec hgetall(binary() | map(), keyword()) :: list()
+  def hgetall(key, opts \\ []) do
+    ["HGETALL", hash_key(key, opts)]
+  end
+
+  @doc """
+  Builds `HDEL` for one field or a nonempty list of fields.
+
+      Rediscl.Query.Api.hdel("sample:hash", ["color", "size"]) ==
+        ["HDEL", "sample:hash", "color", "size"]
+  """
+  @spec hdel(binary() | map(), hash_arg() | nonempty_list(hash_arg()), keyword()) :: list()
+  def hdel(key, field_or_fields, opts \\ [])
+
+  def hdel(key, [_ | _] = fields, opts) do
+    ["HDEL", hash_key(key, opts) | Enum.map(fields, &hash_arg(&1, opts))]
+  end
+
+  def hdel(key, field, opts) when not is_list(field) do
+    ["HDEL", hash_key(key, opts), hash_arg(field, opts)]
+  end
+
+  @doc """
+  Builds `HEXISTS` for one field.
+
+      Rediscl.Query.Api.hexists("sample:hash", "size") ==
+        ["HEXISTS", "sample:hash", "size"]
+  """
+  @spec hexists(binary() | map(), hash_arg(), keyword()) :: list()
+  def hexists(key, field, opts \\ []) do
+    ["HEXISTS", hash_key(key, opts), hash_arg(field, opts)]
+  end
+
+  @doc """
+  Builds `HLEN` for a single hash key.
+
+      Rediscl.Query.Api.hlen("sample:hash") ==
+        ["HLEN", "sample:hash"]
+  """
+  @spec hlen(binary() | map(), keyword()) :: list()
+  def hlen(key, opts \\ []) do
+    ["HLEN", hash_key(key, opts)]
+  end
+
+  @doc """
+  Builds `HKEYS` for a single hash key.
+
+      Rediscl.Query.Api.hkeys("sample:hash") ==
+        ["HKEYS", "sample:hash"]
+  """
+  @spec hkeys(binary() | map(), keyword()) :: list()
+  def hkeys(key, opts \\ []) do
+    ["HKEYS", hash_key(key, opts)]
+  end
+
+  @doc """
+  Builds `HVALS` for a single hash key.
+
+      Rediscl.Query.Api.hvals("sample:hash") ==
+        ["HVALS", "sample:hash"]
+  """
+  @spec hvals(binary() | map(), keyword()) :: list()
+  def hvals(key, opts \\ []) do
+    ["HVALS", hash_key(key, opts)]
+  end
+
+  @doc """
+  Builds `HINCRBY` with an integer increment.
+
+      Rediscl.Query.Api.hincrby("sample:hash", "score", -2) ==
+        ["HINCRBY", "sample:hash", "score", -2]
+  """
+  @spec hincrby(binary() | map(), hash_arg(), integer(), keyword()) :: list()
+  def hincrby(key, field, increment, opts \\ []) when is_integer(increment) do
+    ["HINCRBY", hash_key(key, opts), hash_arg(field, opts), increment]
+  end
+
+  @doc """
+  Builds `HINCRBYFLOAT` with a decimal binary increment.
+
+      Rediscl.Query.Api.hincrbyfloat("sample:hash", "score", "0.25") ==
+        ["HINCRBYFLOAT", "sample:hash", "score", "0.25"]
+  """
+  @spec hincrbyfloat(binary() | map(), hash_arg(), binary(), keyword()) :: list()
+  def hincrbyfloat(key, field, increment, opts \\ []) when is_binary(increment) do
+    ["HINCRBYFLOAT", hash_key(key, opts), hash_arg(field, opts), increment]
+  end
+
+  @doc """
+  Builds `HSETNX` to set a field only if absent.
+
+      Rediscl.Query.Api.hsetnx("sample:hash", "color", "green") ==
+        ["HSETNX", "sample:hash", "color", "green"]
+  """
+  @spec hsetnx(binary() | map(), hash_arg(), hash_arg(), keyword()) :: list()
+  def hsetnx(key, field, value, opts \\ []) do
+    ["HSETNX", hash_key(key, opts), hash_arg(field, opts), hash_arg(value, opts)]
+  end
+
+  @doc """
+  Builds `HSCAN` for a cursor and optional scan arguments.
+
+      Rediscl.Query.Api.hscan("sample:hash", ["0", "COUNT", 10]) ==
+        ["HSCAN", "sample:hash", "0", "COUNT", 10]
+  """
+  @spec hscan(binary() | map(), nonempty_list(binary() | integer()), keyword()) :: list()
+  def hscan(key, [cursor | args], opts \\ []) when is_binary(cursor) or is_integer(cursor) do
+    unless Enum.all?(args, &(is_binary(&1) or is_integer(&1))) do
+      raise ArgumentError, "HSCAN arguments must be binaries or integers"
+    end
+
+    ["HSCAN", hash_key(key, opts), cursor | args]
+  end
+
+  defp hash_key(key, _opts) when is_binary(key), do: key
+
+  defp hash_key(key, opts) when is_map(key) do
+    if opts[:jsonable] == true and opts[:encode_key] == true do
+      to_jstring(key, Keyword.get(opts, :json_opts, []))
+    else
+      raise ArgumentError, "map hash keys require jsonable: true and encode_key: true"
+    end
+  end
+
+  defp hash_arg(value, _opts) when is_binary(value) or is_integer(value), do: value
+
+  defp hash_arg(value, opts) when is_map(value) do
+    if opts[:jsonable] == true do
+      to_jstring(value, Keyword.get(opts, :json_opts, []))
+    else
+      raise ArgumentError, "map hash fields and values require jsonable: true"
+    end
   end
 
   @doc """

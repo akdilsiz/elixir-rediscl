@@ -1185,6 +1185,121 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "OK"} = set
   end
 
+  test "sets relative expirations in seconds and milliseconds on the target only" do
+    owned = key("relative-expiration")
+    control = key("relative-expiration-control")
+    assert {:ok, "OK"} = Query.set(owned, "target")
+    assert {:ok, "OK"} = Query.set(control, "control")
+
+    assert {:ok, "1"} = Query.expire(owned, 300)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 240_000..300_000
+    assert {:ok, ttl} = Query.ttl(owned)
+    assert String.to_integer(ttl) in 240..300
+
+    assert {:ok, "1"} = Query.pexpire(owned, 180_123)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 120_000..180_123
+    assert {:ok, pttl} = Query.pttl(owned, json_response: true)
+    assert pttl in 120_000..180_123
+
+    assert {:ok, "target"} = Query.get(owned)
+    assert {:ok, "control"} = Query.get(control)
+    assert {:ok, "-1"} = Query.command("PTTL", control)
+  end
+
+  test "sets absolute expirations in Unix seconds and milliseconds on the target only" do
+    owned = key("absolute-expiration")
+    control = key("absolute-expiration-control")
+    assert {:ok, "OK"} = Query.set(owned, "target")
+    assert {:ok, "OK"} = Query.set(control, "control")
+
+    assert {:ok, "1"} = Query.expire_at(owned, System.system_time(:second) + 300)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 240_000..300_000
+
+    expires_at_ms = System.system_time(:millisecond) + 180_321
+    assert {:ok, "1"} = Query.pexpire_at(owned, expires_at_ms)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 120_000..182_000
+
+    assert {:ok, "target"} = Query.get(owned)
+    assert {:ok, "control"} = Query.get(control)
+    assert {:ok, "-1"} = Query.command("PTTL", control)
+  end
+
+  test "persists an expiring key once without changing its value" do
+    owned = key("persist-expiration")
+    assert {:ok, "OK"} = Query.set(owned, "target")
+    assert {:ok, "-1"} = Query.pttl(owned)
+
+    assert {:ok, 1} = Query.expire(owned, 300, json_response: true)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 240_000..300_000
+
+    assert {:ok, "1"} = Query.persist(owned)
+    assert {:ok, "-1"} = Query.command("PTTL", owned)
+    assert {:ok, "-1"} = Query.ttl(owned)
+    assert {:ok, 0} = Query.persist(owned, json_response: true)
+    assert {:ok, "-1"} = Query.command("PTTL", owned)
+    assert {:ok, "target"} = Query.get(owned)
+  end
+
+  test "reports a missing key without creating it" do
+    owned = key("missing-expiration")
+    now_ms = System.system_time(:millisecond)
+
+    assert {:ok, "-2"} = Query.ttl(owned)
+    assert {:ok, "-2"} = Query.pttl(owned)
+    assert {:ok, -2} = Query.ttl(owned, json_response: true)
+    assert {:ok, "0"} = Query.persist(owned)
+    assert {:ok, "0"} = Query.expire(owned, 300)
+    assert {:ok, "0"} = Query.pexpire(owned, 180_123)
+    assert {:ok, "0"} = Query.expire_at(owned, div(now_ms, 1_000) + 300)
+    assert {:ok, "0"} = Query.pexpire_at(owned, now_ms + 180_321)
+    assert {:ok, "-2"} = Query.command("PTTL", owned)
+  end
+
+  test "removes the key immediately for zero durations and past timestamps" do
+    owned = key("immediate-expiration")
+    now_ms = System.system_time(:millisecond)
+
+    for {expire, time} <- [
+          {&Query.expire/2, 0},
+          {&Query.pexpire/2, 0},
+          {&Query.expire_at/2, div(now_ms, 1_000) - 300},
+          {&Query.pexpire_at/2, now_ms - 300_000}
+        ] do
+      assert {:ok, "OK"} = Query.set(owned, "target")
+      assert {:ok, "-1"} = Query.command("PTTL", owned)
+      assert {:ok, "1"} = expire.(owned, time)
+      assert {:ok, "-2"} = Query.command("PTTL", owned)
+    end
+  end
+
+  test "addresses a map key by its independently encoded JSON bytes" do
+    owned = key(%{"id" => "json-expiration"})
+    physical = Jason.encode!(owned)
+    assert {:ok, "OK"} = Query.set(physical, "v")
+    assert {:ok, "-1"} = Query.ttl(owned, jsonable: true)
+
+    assert {:ok, "1"} = Query.pexpire(owned, 180_123, jsonable: true)
+    assert {:ok, remaining} = Query.command("PTTL", physical)
+    assert String.to_integer(remaining) in 120_000..180_123
+    assert {:ok, "v"} = Query.get(physical)
+  end
+
+  test "preserves NUL and non-UTF-8 bytes in binary keys with JSON enabled" do
+    owned = key(<<"binary-expiration", 0, 255>>)
+    assert {:ok, "OK"} = Query.set(owned, "v")
+    assert {:ok, "-1"} = Query.pttl(owned, jsonable: true)
+
+    assert {:ok, "1"} = Query.pexpire(owned, 180_123, jsonable: true)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 120_000..180_123
+    assert {:ok, "v"} = Query.get(owned)
+  end
+
   test "SETEX and PSETEX replace both the value and the expiration in their own units" do
     owned = key("expiration-units")
 
@@ -1933,6 +2048,88 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "untouched payload"} = Query.get(control)
   end
 
+  test "reads repeated members and trims only the selected list using negative bounds" do
+    owned = key("list-trim")
+    control = key("list-trim-control")
+    assert {:ok, "5"} = Query.rpush(owned, ["a", "b", "a", "c", "d"])
+    assert {:ok, "2"} = Query.rpush(control, ["a", "control"])
+
+    assert {:ok, "5"} = Query.llen(owned)
+    assert {:ok, "d"} = Query.lindex(owned, -1)
+    assert {:error, :undefined} = Query.lindex(owned, -6)
+    assert {:ok, "0"} = Query.lpos(owned, "a")
+    assert {:error, :undefined} = Query.lpos(owned, "absent")
+
+    assert {:ok, "OK"} = Query.ltrim(owned, 1, -2)
+    assert {:ok, ["b", "a", "c"]} = Query.lrange(owned, 0, -1)
+    assert {:ok, "3"} = Query.command("LLEN", owned)
+    assert {:ok, "1"} = Query.lpos(owned, "a")
+    assert {:ok, ["a", "control"]} = Query.lrange(control, 0, -1)
+  end
+
+  test "pops from each end in order and distinguishes zero count from a missing list" do
+    owned = key("list-pop")
+    control = key("list-pop-control")
+    assert {:ok, "8"} = Query.rpush(owned, ["a", "b", "a", "c", "d", "e", "f", "g"])
+    assert {:ok, "1"} = Query.rpush(control, ["control"])
+
+    assert {:ok, []} = Query.lpop(owned, 0)
+    assert {:ok, []} = Query.rpop(owned, 0)
+    assert {:ok, "a"} = Query.lpop(owned)
+    assert {:ok, "g"} = Query.rpop(owned)
+    assert {:ok, ["b", "a"]} = Query.lpop(owned, 2)
+    assert {:ok, ["f", "e"]} = Query.rpop(owned, 2)
+    assert {:ok, ["c", "d"]} = Query.lrange(owned, 0, -1)
+    assert {:ok, ["d", "c"]} = Query.rpop(owned, 10)
+
+    assert {:error, :undefined} = Query.lpop(owned)
+    assert {:error, :undefined} = Query.rpop(owned)
+    assert {:error, :undefined} = Query.lpop(owned, 2)
+    assert {:error, :undefined} = Query.rpop(owned, 2)
+    assert {:ok, "0"} = Query.command("LLEN", owned)
+    assert {:ok, ["control"]} = Query.lrange(control, 0, -1)
+  end
+
+  test "inserts around the first matching pivot and distinguishes absent pivots and lists" do
+    owned = key("list-insert")
+    missing = key("list-insert-missing")
+    assert {:ok, "4"} = Query.rpush(owned, ["a", "p", "p", "z"])
+
+    assert {:ok, "5"} = Query.linsert(owned, :before, "p", "left")
+    assert {:ok, "6"} = Query.linsert(owned, :after, "p", "right")
+    assert {:ok, "-1"} = Query.linsert(owned, :after, "absent", "unused")
+    assert {:ok, ["a", "left", "p", "right", "p", "z"]} = Query.lrange(owned, 0, -1)
+
+    assert {:ok, "0"} = Query.linsert(missing, :before, "p", "unused")
+    assert {:ok, "OK"} = Query.ltrim(missing, 0, -1)
+    assert {:ok, "0"} = Query.llen(missing)
+    assert {:error, :undefined} = Query.lindex(missing, 0)
+    assert {:error, :undefined} = Query.lpos(missing, "p")
+    assert {:ok, []} = Query.lrange(missing, 0, -1)
+  end
+
+  test "addresses JSON list keys and members without changing raw binary bytes" do
+    owned = key(%{"id" => "list-json"})
+    physical = Jason.encode!(owned)
+    raw_key = key(<<"list-raw", 0, 255>>)
+    raw = <<"member", 0, 255>>
+    pivot = %{"pivot" => 1}
+    member = %{"member" => 2}
+    pivot_bytes = Jason.encode!(pivot)
+    member_bytes = Jason.encode!(member)
+    opts = [jsonable: true, encode_key: true]
+
+    assert {:ok, "2"} = Query.rpush(physical, [raw, pivot_bytes])
+    assert {:ok, "1"} = Query.rpush(raw_key, [raw])
+    assert {:ok, "1"} = Query.lpos(owned, pivot, opts)
+    assert {:ok, "0"} = Query.lpos(owned, raw, opts)
+    assert {:ok, "3"} = Query.linsert(owned, :after, pivot, member, opts)
+    assert {:ok, [^raw, ^pivot_bytes, ^member_bytes]} = Query.lrange(physical, 0, -1)
+
+    assert {:ok, "2"} = Query.linsert(raw_key, :before, raw, member, opts)
+    assert {:ok, [^member_bytes, ^raw]} = Query.lrange(raw_key, 0, -1)
+  end
+
   test "lpush/2 with given key and values" do
     lpush = Query.lpush(key("list:1"), ["value1", "value2"])
 
@@ -2041,6 +2238,124 @@ defmodule Rediscl.QueryTest do
     lrange = Query.lrange(key(%{key: :list9}), 0, 1, [{:jsonable, true}, {:encode_key, true}])
 
     assert {:ok, ["value2", "value1"]} = lrange
+  end
+
+  test "reads updated hash values and preserves HMGET order, duplicates, and missing slots" do
+    owned = key("hash-read")
+    control = key("hash-read-control")
+    assert {:ok, "1"} = Query.hset(control, "a", "control")
+    assert {:ok, "1"} = Query.hset(owned, "a", "old")
+    assert {:ok, "0"} = Query.hset(owned, "a", "new")
+    assert {:ok, "1"} = Query.hset(owned, "b", "other")
+
+    assert {:ok, "new"} = Query.hget(owned, "a")
+
+    assert {:ok, ["other", :undefined, "new", "other"]} =
+             Query.hmget(owned, ["b", "absent", "a", "b"])
+
+    assert {:ok, "1"} = Query.hexists(owned, "a")
+    assert {:ok, "0"} = Query.hexists(owned, "absent")
+    assert {:ok, "2"} = Query.hlen(owned)
+    assert {:ok, "2"} = Query.command("HLEN", owned)
+
+    assert {:ok, pairs} = Query.hgetall(owned)
+    assert Enum.sort(Enum.chunk_every(pairs, 2)) == [["a", "new"], ["b", "other"]]
+    assert {:ok, fields} = Query.hkeys(owned)
+    assert Enum.sort(fields) == ["a", "b"]
+    assert {:ok, values} = Query.hvals(owned)
+    assert Enum.sort(values) == ["new", "other"]
+    assert {:ok, ["a", "control"]} = Query.command("HGETALL", control)
+  end
+
+  test "sets a field only once and deletes single or multiple fields from the selected hash" do
+    owned = key("hash-delete")
+    control = key("hash-delete-control")
+    assert {:ok, "1"} = Query.hset(control, "b", "control")
+    assert {:ok, "1"} = Query.hsetnx(owned, "a", "original")
+    assert {:ok, "0"} = Query.hsetnx(owned, "a", "replacement")
+    assert {:ok, "original"} = Query.hget(owned, "a")
+    assert {:ok, "1"} = Query.hset(owned, "b", "second")
+    assert {:ok, "1"} = Query.hset(owned, "c", "keep")
+
+    assert {:ok, "1"} = Query.hdel(owned, "a")
+    assert {:error, :undefined} = Query.hget(owned, "a")
+    assert {:ok, "1"} = Query.hdel(owned, ["b", "absent", "b"])
+    assert {:ok, "0"} = Query.hdel(owned, ["a", "b"])
+    assert {:ok, ["c", "keep"]} = Query.command("HGETALL", owned)
+    assert {:ok, ["b", "control"]} = Query.command("HGETALL", control)
+  end
+
+  test "increments integer and decimal fields without changing other fields" do
+    owned = key("hash-increment")
+    assert {:ok, "1"} = Query.hset(owned, "keep", "v")
+
+    assert {:ok, "10"} = Query.hincrby(owned, "integer", 10)
+    assert {:ok, "7"} = Query.hincrby(owned, "integer", -3)
+    assert {:ok, "1.25"} = Query.hincrbyfloat(owned, "decimal", "1.25")
+    assert {:ok, "0.75"} = Query.hincrbyfloat(owned, "decimal", "-0.5")
+
+    assert {:ok, pairs} = Query.command("HGETALL", owned)
+
+    assert Enum.sort(Enum.chunk_every(pairs, 2)) ==
+             [["decimal", "0.75"], ["integer", "7"], ["keep", "v"]]
+  end
+
+  test "returns flat hash scan pages and follows the cursor to completion" do
+    owned = key("hash-scan")
+    assert {:ok, "1"} = Query.hset(owned, "scan:a", "one")
+    assert {:ok, "1"} = Query.hset(owned, "scan:b", "two")
+    assert {:ok, "1"} = Query.hset(owned, "skip:c", "three")
+
+    result =
+      Enum.reduce_while(1..32, {"0", []}, fn _, {cursor, seen} ->
+        assert {:ok, [next, flat]} =
+                 Query.hscan(owned, [cursor, "MATCH", "scan:*", "COUNT", "16"])
+
+        assert is_binary(next)
+        assert is_list(flat)
+        assert rem(length(flat), 2) == 0
+
+        pairs = Enum.chunk_every(flat, 2) ++ seen
+        if next == "0", do: {:halt, {:done, pairs}}, else: {:cont, {next, pairs}}
+      end)
+
+    assert {:done, pairs} = result
+    assert Enum.sort(Enum.uniq(pairs)) == [["scan:a", "one"], ["scan:b", "two"]]
+  end
+
+  test "distinguishes a missing hash field from empty collection replies" do
+    owned = key("hash-missing")
+    assert {:error, :undefined} = Query.hget(owned, "a")
+    assert {:ok, [:undefined, :undefined]} = Query.hmget(owned, ["a", "a"])
+    assert {:ok, []} = Query.hgetall(owned)
+    assert {:ok, []} = Query.hkeys(owned)
+    assert {:ok, []} = Query.hvals(owned)
+    assert {:ok, "0"} = Query.hexists(owned, "a")
+    assert {:ok, "0"} = Query.hlen(owned)
+    assert {:ok, "0"} = Query.hdel(owned, "a")
+    assert {:ok, ["0", []]} = Query.hscan(owned, ["0"])
+    assert {:ok, "0"} = Query.command("HLEN", owned)
+  end
+
+  test "stores JSON hash arguments at their encoded bytes and preserves raw binary bytes" do
+    owned = key(%{"id" => "hash-json"})
+    physical = Jason.encode!(owned)
+    raw_key = key(<<"hash-raw", 0, 255>>)
+    field = %{"field" => 1}
+    value = %{"value" => 2}
+    field_bytes = Jason.encode!(field)
+    value_bytes = Jason.encode!(value)
+    raw_field = <<"field", 0, 255>>
+    raw_value = <<"value", 255, 0>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert {:ok, "1"} = Query.hset(owned, field, value, opts)
+    assert {:ok, [^field_bytes, ^value_bytes]} = Query.command("HGETALL", physical)
+    assert {:ok, ^value_bytes} = Query.hget(owned, field, opts)
+
+    assert {:ok, "1"} = Query.hset(raw_key, raw_field, raw_value, opts)
+    assert {:ok, [^raw_field, ^raw_value]} = Query.command("HGETALL", raw_key)
+    assert {:ok, ^raw_value} = Query.hget(raw_key, raw_field, opts)
   end
 
   test "sadd/2 with given key and value" do

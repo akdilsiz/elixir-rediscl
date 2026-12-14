@@ -121,6 +121,127 @@ defmodule Rediscl.Query do
   def exists(key, opts \\ []), do: query(Api.exists(key, opts), opts)
 
   @doc """
+  Returns the remaining lifetime in seconds as a decimal binary by default.
+  A missing key returns `{:ok, "-2"}`; a key without an expiration returns
+  `{:ok, "-1"}`.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:missing"` absent:
+
+      Rediscl.Query.ttl("sample:missing") # => {:ok, "-2"}
+  """
+  def ttl(key, opts \\ []), do: query(Api.ttl(key, opts), opts)
+
+  @doc """
+  Returns the remaining lifetime in milliseconds as a decimal binary by default.
+  A missing key returns `{:ok, "-2"}`; a key without an expiration returns
+  `{:ok, "-1"}`.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:persistent"` stored without an expiration:
+
+      Rediscl.Query.pttl("sample:persistent") # => {:ok, "-1"}
+  """
+  def pttl(key, opts \\ []), do: query(Api.pttl(key, opts), opts)
+
+  @doc """
+  Removes the expiration from a key without changing its value.
+  By default, returns `{:ok, "1"}` if the expiration was removed or
+  `{:ok, "0"}` if the key is missing or already persistent.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:temporary"` set to expire:
+
+      Rediscl.Query.persist("sample:temporary") # => {:ok, "1"}
+      Rediscl.Query.ttl("sample:temporary")     # => {:ok, "-1"}
+  """
+  def persist(key, opts \\ []), do: query(Api.persist(key, opts), opts)
+
+  @doc """
+  Sets a relative lifetime in seconds.
+  A zero or negative lifetime deletes an existing key immediately.
+  By default, returns `{:ok, "1"}` if applied or `{:ok, "0"}` for a missing key.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:key"` present:
+
+      Rediscl.Query.expire("sample:key", 60) # => {:ok, "1"}
+  """
+  def expire(key, seconds, opts \\ []),
+    do: query(Api.expire(key, seconds, opts), opts)
+
+  @doc """
+  Sets a relative lifetime in milliseconds.
+  A zero or negative lifetime deletes an existing key immediately.
+  By default, returns `{:ok, "1"}` if applied or `{:ok, "0"}` for a missing key.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:key"` present:
+
+      Rediscl.Query.pexpire("sample:key", 1_500) # => {:ok, "1"}
+  """
+  def pexpire(key, milliseconds, opts \\ []),
+    do: query(Api.pexpire(key, milliseconds, opts), opts)
+
+  @doc """
+  Sets an expiration using a Unix timestamp in seconds.
+  This is wall-clock time, not the monotonic time used by `:deadline`.
+  A timestamp at or before the server's current time deletes the key immediately.
+  By default, returns `{:ok, "1"}` if applied or `{:ok, "0"}` for a missing key.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:key"` present:
+
+      at = System.system_time(:second) + 60
+      Rediscl.Query.expire_at("sample:key", at) # => {:ok, "1"}
+  """
+  def expire_at(key, unix_seconds, opts \\ []),
+    do: query(Api.expire_at(key, unix_seconds, opts), opts)
+
+  @doc """
+  Sets an expiration using a Unix timestamp in milliseconds.
+  This is wall-clock time, not the monotonic time used by `:deadline`.
+  A timestamp at or before the server's current time deletes the key immediately.
+  By default, returns `{:ok, "1"}` if applied or `{:ok, "0"}` for a missing key.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:key"` present:
+
+      at = System.system_time(:millisecond) + 60_000
+      Rediscl.Query.pexpire_at("sample:key", at) # => {:ok, "1"}
+  """
+  def pexpire_at(key, unix_milliseconds, opts \\ []),
+    do: query(Api.pexpire_at(key, unix_milliseconds, opts), opts)
+
+  @doc """
   Appends `value` to the string at `key`. By default, the reply contains
   the new total byte length as a binary. A missing key starts as an empty
   string. If the key holds a non-string value, APPEND returns a `WRONGTYPE`
@@ -575,6 +696,111 @@ defmodule Rediscl.Query do
   def del(keys, opts \\ []), do: query(Api.del(keys, opts), opts)
 
   @doc """
+  Returns the list length as a binary by default, or `{:ok, "0"}` for a
+  missing key. These list commands preserve binary keys. Map keys require
+  `jsonable: true` and `encode_key: true`; use the same `:json_opts` used to
+  store the key.
+
+  ## Examples
+
+  Given a missing list:
+
+      Rediscl.Query.llen("sample:list")
+      # => {:ok, "0"}
+  """
+  def llen(key, opts \\ []), do: query(Api.llen(key, opts), opts)
+
+  @doc """
+  Returns the member at a zero-based index. Negative indexes count from the
+  tail. A missing key or out-of-range index returns `{:error, :undefined}`.
+
+  ## Examples
+
+  Given a list containing `["a", "b", "c"]`:
+
+      Rediscl.Query.lindex("sample:list", -1)
+      # => {:ok, "c"}
+  """
+  def lindex(key, index, opts \\ []), do: query(Api.lindex(key, index, opts), opts)
+
+  @doc """
+  Removes and returns the first member as a binary by default. With a count,
+  returns up to that many members in a list, head first, even for a count of
+  one. A missing key returns `{:error, :undefined}`. Pass `nil` for no count
+  with options.
+
+  ## Examples
+
+  Given a list containing `["a", "b", "c"]`:
+
+      Rediscl.Query.lpop("sample:list", 2)
+      # => {:ok, ["a", "b"]}
+  """
+  def lpop(key, count \\ nil, opts \\ []),
+    do: query(Api.lpop(key, count, opts), opts)
+
+  @doc """
+  Removes and returns the last member as a binary by default. With a count,
+  returns up to that many members in a list, tail first, even for a count of
+  one. A missing key returns `{:error, :undefined}`. Pass `nil` for no count
+  with options.
+
+  ## Examples
+
+  Given a list containing `["a", "b", "c"]`:
+
+      Rediscl.Query.rpop("sample:list", 2)
+      # => {:ok, ["c", "b"]}
+  """
+  def rpop(key, count \\ nil, opts \\ []),
+    do: query(Api.rpop(key, count, opts), opts)
+
+  @doc """
+  Keeps the inclusive range from `start` to `stop`. Negative indexes count
+  from the tail. An empty range removes the key. A missing key also returns
+  `{:ok, "OK"}`.
+
+  ## Examples
+
+  To keep all but the last member:
+
+      Rediscl.Query.ltrim("sample:list", 0, -2)
+      # => {:ok, "OK"}
+  """
+  def ltrim(key, start, stop, opts \\ []),
+    do: query(Api.ltrim(key, start, stop, opts), opts)
+
+  @doc """
+  Inserts before or after the first matching pivot. Returns the new length as
+  a binary by default, `{:ok, "0"}` for a missing key or `{:ok, "-1"}` if the
+  pivot is absent. Map pivots and values require `jsonable: true` and use
+  `:json_opts`.
+
+  ## Examples
+
+  Given a list containing `["a", "c"]`:
+
+      Rediscl.Query.linsert("sample:list", :after, "a", "b")
+      # => {:ok, "3"}
+  """
+  def linsert(key, position, pivot, value, opts \\ []),
+    do: query(Api.linsert(key, position, pivot, value, opts), opts)
+
+  @doc """
+  Returns the first zero-based matching index as a binary by default, or
+  `{:error, :undefined}` if the key or member is missing. Map members require
+  `jsonable: true` and use `:json_opts`.
+
+  ## Examples
+
+  Given a list containing `["a", "b", "b"]`:
+
+      Rediscl.Query.lpos("sample:list", "b")
+      # => {:ok, "1"}
+  """
+  def lpos(key, value, opts \\ []), do: query(Api.lpos(key, value, opts), opts)
+
+  @doc """
   Prepends values one at a time, so they appear in reverse order. LPUSH
   keeps duplicates and returns the new total length.
 
@@ -693,6 +919,186 @@ defmodule Rediscl.Query do
   """
   def lrem(key, count, value, opts \\ []),
     do: query(Api.lrem(key, count, value, opts), opts)
+
+  @doc """
+  Sets one field. Returns `{:ok, "1"}` for a new field or `{:ok, "0"}` when
+  replacing a value by default. Hash commands preserve binary inputs. Map
+  fields and values require `jsonable: true`; map keys also require
+  `encode_key: true`. Use consistent `:json_opts` for encoded keys and fields.
+
+  ## Examples
+
+  Given an absent field:
+
+      Rediscl.Query.hset("sample:hash", "color", "blue")
+      # => {:ok, "1"}
+  """
+  def hset(key, field, value, opts \\ []),
+    do: query(Api.hset(key, field, value, opts), opts)
+
+  @doc """
+  Returns the field value as a binary by default, or `{:error, :undefined}` if
+  the key or field is missing.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hget("sample:hash", "color")
+      # => {:ok, "blue"}
+  """
+  def hget(key, field, opts \\ []), do: query(Api.hget(key, field, opts), opts)
+
+  @doc """
+  Reads a nonempty list of fields in request order, including duplicates.
+  Values are binaries by default. Missing fields retain their `:undefined`
+  slots, even when the entire key is missing.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hmget("sample:hash", ["color", "size", "color"])
+      # => {:ok, ["blue", :undefined, "blue"]}
+  """
+  def hmget(key, fields, opts \\ []), do: query(Api.hmget(key, fields, opts), opts)
+
+  @doc """
+  Returns a flat list of alternating fields and values, not a map. Pair order
+  is unspecified. A missing key returns `{:ok, []}`.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hgetall("sample:hash")
+      # => {:ok, ["color", "blue"]}
+  """
+  def hgetall(key, opts \\ []), do: query(Api.hgetall(key, opts), opts)
+
+  @doc """
+  Deletes a field or a nonempty list of fields. Returns the number removed as
+  a binary by default. Missing fields do not count.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hdel("sample:hash", ["color", "size"])
+      # => {:ok, "1"}
+  """
+  def hdel(key, field_or_fields, opts \\ []),
+    do: query(Api.hdel(key, field_or_fields, opts), opts)
+
+  @doc """
+  Returns `{:ok, "1"}` if the field exists or `{:ok, "0"}` if the key or field
+  is missing by default.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hexists("sample:hash", "size")
+      # => {:ok, "0"}
+  """
+  def hexists(key, field, opts \\ []),
+    do: query(Api.hexists(key, field, opts), opts)
+
+  @doc """
+  Returns the field count as a binary by default, or `{:ok, "0"}` for a
+  missing key.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hlen("sample:hash")
+      # => {:ok, "1"}
+  """
+  def hlen(key, opts \\ []), do: query(Api.hlen(key, opts), opts)
+
+  @doc """
+  Returns field names in unspecified order. A missing key returns `{:ok, []}`.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hkeys("sample:hash")
+      # => {:ok, ["color"]}
+  """
+  def hkeys(key, opts \\ []), do: query(Api.hkeys(key, opts), opts)
+
+  @doc """
+  Returns values in unspecified order, retaining duplicates. A missing key
+  returns `{:ok, []}`.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hvals("sample:hash")
+      # => {:ok, ["blue"]}
+  """
+  def hvals(key, opts \\ []), do: query(Api.hvals(key, opts), opts)
+
+  @doc """
+  Adds an integer to a field and returns the new value as a binary by default.
+  A missing field starts at zero.
+
+  ## Examples
+
+  Given a score of 5:
+
+      Rediscl.Query.hincrby("sample:hash", "score", -2)
+      # => {:ok, "3"}
+  """
+  def hincrby(key, field, increment, opts \\ []),
+    do: query(Api.hincrby(key, field, increment, opts), opts)
+
+  @doc """
+  Adds a decimal supplied as a binary to a field and returns the new value as
+  a binary by default. A missing field starts at zero.
+
+  ## Examples
+
+  Given a score of 5:
+
+      Rediscl.Query.hincrbyfloat("sample:hash", "score", "0.25")
+      # => {:ok, "5.25"}
+  """
+  def hincrbyfloat(key, field, increment, opts \\ []),
+    do: query(Api.hincrbyfloat(key, field, increment, opts), opts)
+
+  @doc """
+  Sets a field only if absent. By default, returns `{:ok, "1"}` if created or
+  `{:ok, "0"}` if the existing value was left unchanged.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hsetnx("sample:hash", "color", "green")
+      # => {:ok, "0"}
+  """
+  def hsetnx(key, field, value, opts \\ []),
+    do: query(Api.hsetnx(key, field, value, opts), opts)
+
+  @doc """
+  Fetches one page as a binary cursor and a flat list of alternating fields
+  and values by default. Start with `"0"` and reuse the returned cursor until
+  it is `"0"`, even if an intermediate page is empty. `COUNT` is a hint, not a
+  page size.
+
+  ## Examples
+
+  Given only `color` set to `blue` and a scan that finishes in one page:
+
+      Rediscl.Query.hscan("sample:hash", ["0", "COUNT", 10])
+      # => {:ok, ["0", ["color", "blue"]]}
+  """
+  def hscan(key, cursor_and_args, opts \\ []),
+    do: query(Api.hscan(key, cursor_and_args, opts), opts)
 
   @doc """
   Adds members to a set and returns the number of newly added members.
