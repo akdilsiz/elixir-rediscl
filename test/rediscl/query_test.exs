@@ -1088,6 +1088,68 @@ defmodule Rediscl.QueryTest do
     assert Query.get(owned) == {:ok, "raw-key-value"}
   end
 
+  test "APPEND and STRLEN count UTF-8 bytes rather than characters" do
+    owned = key("append-utf8-bytes")
+
+    assert {:ok, "OK"} = Query.set(owned, "é")
+    assert {:ok, "2"} = Query.strlen(owned)
+    assert {:ok, "6"} = Query.append(owned, "🙂")
+    assert {:ok, "6"} = Query.strlen(owned)
+    assert {:ok, "é🙂"} = Query.get(owned)
+  end
+
+  test "APPEND preserves null bytes and invalid UTF-8 bytes on readback" do
+    owned = key("append-raw-bytes")
+
+    assert {:ok, "OK"} = Query.set(owned, "seed")
+    assert {:ok, "7"} = Query.append(owned, <<0, 255, 128>>)
+    assert {:ok, "7"} = Query.strlen(owned)
+    assert {:ok, <<"seed", 0, 255, 128>>} = Query.get(owned)
+  end
+
+  test "STRLEN leaves a missing key absent and APPEND creates it" do
+    owned = key("strlen-missing-append-creates")
+
+    assert {:ok, "0"} = Query.strlen(owned)
+    assert {:ok, "0"} = Query.exists(owned)
+    assert {:ok, "3"} = Query.append(owned, "é!")
+    assert {:ok, "é!"} = Query.get(owned)
+  end
+
+  test "SETRANGE overwrites bytes in place and zero-fills a gap beyond the end" do
+    owned = key("setrange-overwrite-and-pad")
+
+    assert {:ok, "OK"} = Query.set(owned, "abcdef")
+    assert {:ok, "6"} = Query.set_range(owned, 2, "XY")
+    assert {:ok, "abXYef"} = Query.get(owned)
+
+    assert {:ok, "9"} = Query.set_range(owned, 8, "Z")
+    assert {:ok, <<"abXYef", 0, 0, "Z">>} = Query.get(owned)
+  end
+
+  test "SETRANGE creates a missing key with zero bytes before the offset" do
+    owned = key("setrange-missing-with-offset")
+
+    assert {:ok, "0"} = Query.exists(owned)
+    assert {:ok, "4"} = Query.set_range(owned, 2, "é")
+    assert {:ok, <<0, 0, "é">>} = Query.get(owned)
+  end
+
+  test "APPEND, STRLEN, and SETRANGE return WRONGTYPE without changing a set" do
+    owned = key("string-commands-wrongtype-set")
+
+    assert {:ok, "1"} = Query.sadd(owned, "member")
+
+    assert {:error, "WRONGTYPE " <> _} = Query.append(owned, "suffix")
+    assert {:ok, ["member"]} = Query.smembers(owned)
+
+    assert {:error, "WRONGTYPE " <> _} = Query.strlen(owned)
+    assert {:ok, ["member"]} = Query.smembers(owned)
+
+    assert {:error, "WRONGTYPE " <> _} = Query.set_range(owned, 1, "X")
+    assert {:ok, ["member"]} = Query.smembers(owned)
+  end
+
   test "append/2 with given key and value" do
     {:ok, "OK"} = Query.set(key("append"), "Hello")
 
