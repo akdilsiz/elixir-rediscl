@@ -4,6 +4,41 @@ defmodule Rediscl.Query.ApiTest do
 
   alias Rediscl.Query.Api
 
+  test "builds expiration vectors with raw and JSON keys" do
+    raw = <<"expiration", 0, 255>>
+    map = %{"id" => "expiration"}
+    compact = Jason.encode!(map)
+    pretty = Jason.encode!(map, pretty: true)
+
+    for {name, command, args} <- [
+          {:ttl, "TTL", []},
+          {:pttl, "PTTL", []},
+          {:persist, "PERSIST", []},
+          {:expire, "EXPIRE", [300]},
+          {:pexpire, "PEXPIRE", [180_123]},
+          {:expire_at, "EXPIREAT", [1_900_000_000]},
+          {:pexpire_at, "PEXPIREAT", [1_900_000_000_321]}
+        ] do
+      assert apply(Api, name, [raw | args]) == [command, raw | args]
+      assert apply(Api, name, [raw | args] ++ [[jsonable: true]]) == [command, raw | args]
+
+      assert apply(Api, name, [map | args] ++ [[jsonable: true]]) ==
+               [command, compact | args]
+
+      assert apply(Api, name, [map | args] ++ [[jsonable: true, json_opts: [pretty: true]]]) ==
+               [command, pretty | args]
+    end
+  end
+
+  test "rejects non-integer expiration arguments" do
+    for name <- [:expire, :pexpire, :expire_at, :pexpire_at],
+        duration <- [1.5, "1", nil] do
+      assert_raise FunctionClauseError, fn ->
+        apply(Api, name, ["expiration", duration])
+      end
+    end
+  end
+
   test "command/2 keys is list" do
     assert ["EXPIRE", "key:1", 16_000] == Api.command("EXPIRE", ["key:1", 16_000])
   end

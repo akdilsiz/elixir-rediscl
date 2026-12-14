@@ -121,6 +121,127 @@ defmodule Rediscl.Query do
   def exists(key, opts \\ []), do: query(Api.exists(key, opts), opts)
 
   @doc """
+  Returns the remaining lifetime in seconds as a decimal binary by default.
+  A missing key returns `{:ok, "-2"}`; a key without an expiration returns
+  `{:ok, "-1"}`.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:missing"` absent:
+
+      Rediscl.Query.ttl("sample:missing") # => {:ok, "-2"}
+  """
+  def ttl(key, opts \\ []), do: query(Api.ttl(key, opts), opts)
+
+  @doc """
+  Returns the remaining lifetime in milliseconds as a decimal binary by default.
+  A missing key returns `{:ok, "-2"}`; a key without an expiration returns
+  `{:ok, "-1"}`.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:persistent"` stored without an expiration:
+
+      Rediscl.Query.pttl("sample:persistent") # => {:ok, "-1"}
+  """
+  def pttl(key, opts \\ []), do: query(Api.pttl(key, opts), opts)
+
+  @doc """
+  Removes the expiration from a key without changing its value.
+  By default, returns `{:ok, "1"}` if the expiration was removed or
+  `{:ok, "0"}` if the key is missing or already persistent.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:temporary"` set to expire:
+
+      Rediscl.Query.persist("sample:temporary") # => {:ok, "1"}
+      Rediscl.Query.ttl("sample:temporary")     # => {:ok, "-1"}
+  """
+  def persist(key, opts \\ []), do: query(Api.persist(key, opts), opts)
+
+  @doc """
+  Sets a relative lifetime in seconds.
+  A zero or negative lifetime deletes an existing key immediately.
+  By default, returns `{:ok, "1"}` if applied or `{:ok, "0"}` for a missing key.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:key"` present:
+
+      Rediscl.Query.expire("sample:key", 60) # => {:ok, "1"}
+  """
+  def expire(key, seconds, opts \\ []),
+    do: query(Api.expire(key, seconds, opts), opts)
+
+  @doc """
+  Sets a relative lifetime in milliseconds.
+  A zero or negative lifetime deletes an existing key immediately.
+  By default, returns `{:ok, "1"}` if applied or `{:ok, "0"}` for a missing key.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:key"` present:
+
+      Rediscl.Query.pexpire("sample:key", 1_500) # => {:ok, "1"}
+  """
+  def pexpire(key, milliseconds, opts \\ []),
+    do: query(Api.pexpire(key, milliseconds, opts), opts)
+
+  @doc """
+  Sets an expiration using a Unix timestamp in seconds.
+  This is wall-clock time, not the monotonic time used by `:deadline`.
+  A timestamp at or before the server's current time deletes the key immediately.
+  By default, returns `{:ok, "1"}` if applied or `{:ok, "0"}` for a missing key.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:key"` present:
+
+      at = System.system_time(:second) + 60
+      Rediscl.Query.expire_at("sample:key", at) # => {:ok, "1"}
+  """
+  def expire_at(key, unix_seconds, opts \\ []),
+    do: query(Api.expire_at(key, unix_seconds, opts), opts)
+
+  @doc """
+  Sets an expiration using a Unix timestamp in milliseconds.
+  This is wall-clock time, not the monotonic time used by `:deadline`.
+  A timestamp at or before the server's current time deletes the key immediately.
+  By default, returns `{:ok, "1"}` if applied or `{:ok, "0"}` for a missing key.
+
+  Binary keys pass through unchanged. For map keys, use `jsonable: true`
+  and the original `:json_opts`. `:encode_key` is not required.
+
+  ## Examples
+
+  With `"sample:key"` present:
+
+      at = System.system_time(:millisecond) + 60_000
+      Rediscl.Query.pexpire_at("sample:key", at) # => {:ok, "1"}
+  """
+  def pexpire_at(key, unix_milliseconds, opts \\ []),
+    do: query(Api.pexpire_at(key, unix_milliseconds, opts), opts)
+
+  @doc """
   Appends `value` to the string at `key`. By default, the reply contains
   the new total byte length as a binary. A missing key starts as an empty
   string. If the key holds a non-string value, APPEND returns a `WRONGTYPE`
