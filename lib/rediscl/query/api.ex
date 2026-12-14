@@ -700,6 +700,181 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
+  @typep hash_arg() :: binary() | integer() | map()
+
+  @doc """
+  Builds `HSET` for one field and value.
+
+      Rediscl.Query.Api.hset("sample:hash", "color", "blue") ==
+        ["HSET", "sample:hash", "color", "blue"]
+  """
+  @spec hset(binary() | map(), hash_arg(), hash_arg(), keyword()) :: list()
+  def hset(key, field, value, opts \\ []) do
+    ["HSET", hash_key(key, opts), hash_arg(field, opts), hash_arg(value, opts)]
+  end
+
+  @doc """
+  Builds `HGET` for one field.
+
+      Rediscl.Query.Api.hget("sample:hash", "color") ==
+        ["HGET", "sample:hash", "color"]
+  """
+  @spec hget(binary() | map(), hash_arg(), keyword()) :: list()
+  def hget(key, field, opts \\ []) do
+    ["HGET", hash_key(key, opts), hash_arg(field, opts)]
+  end
+
+  @doc """
+  Builds `HMGET` in field order, preserving duplicates.
+
+      Rediscl.Query.Api.hmget("sample:hash", ["color", "size", "color"]) ==
+        ["HMGET", "sample:hash", "color", "size", "color"]
+  """
+  @spec hmget(binary() | map(), nonempty_list(hash_arg()), keyword()) :: list()
+  def hmget(key, [_ | _] = fields, opts \\ []) do
+    ["HMGET", hash_key(key, opts) | Enum.map(fields, &hash_arg(&1, opts))]
+  end
+
+  @doc """
+  Builds `HGETALL` for all fields and values.
+
+      Rediscl.Query.Api.hgetall("sample:hash") ==
+        ["HGETALL", "sample:hash"]
+  """
+  @spec hgetall(binary() | map(), keyword()) :: list()
+  def hgetall(key, opts \\ []) do
+    ["HGETALL", hash_key(key, opts)]
+  end
+
+  @doc """
+  Builds `HDEL` for one field or a nonempty list of fields.
+
+      Rediscl.Query.Api.hdel("sample:hash", ["color", "size"]) ==
+        ["HDEL", "sample:hash", "color", "size"]
+  """
+  @spec hdel(binary() | map(), hash_arg() | nonempty_list(hash_arg()), keyword()) :: list()
+  def hdel(key, field_or_fields, opts \\ [])
+
+  def hdel(key, [_ | _] = fields, opts) do
+    ["HDEL", hash_key(key, opts) | Enum.map(fields, &hash_arg(&1, opts))]
+  end
+
+  def hdel(key, field, opts) when not is_list(field) do
+    ["HDEL", hash_key(key, opts), hash_arg(field, opts)]
+  end
+
+  @doc """
+  Builds `HEXISTS` for one field.
+
+      Rediscl.Query.Api.hexists("sample:hash", "size") ==
+        ["HEXISTS", "sample:hash", "size"]
+  """
+  @spec hexists(binary() | map(), hash_arg(), keyword()) :: list()
+  def hexists(key, field, opts \\ []) do
+    ["HEXISTS", hash_key(key, opts), hash_arg(field, opts)]
+  end
+
+  @doc """
+  Builds `HLEN` for a single hash key.
+
+      Rediscl.Query.Api.hlen("sample:hash") ==
+        ["HLEN", "sample:hash"]
+  """
+  @spec hlen(binary() | map(), keyword()) :: list()
+  def hlen(key, opts \\ []) do
+    ["HLEN", hash_key(key, opts)]
+  end
+
+  @doc """
+  Builds `HKEYS` for a single hash key.
+
+      Rediscl.Query.Api.hkeys("sample:hash") ==
+        ["HKEYS", "sample:hash"]
+  """
+  @spec hkeys(binary() | map(), keyword()) :: list()
+  def hkeys(key, opts \\ []) do
+    ["HKEYS", hash_key(key, opts)]
+  end
+
+  @doc """
+  Builds `HVALS` for a single hash key.
+
+      Rediscl.Query.Api.hvals("sample:hash") ==
+        ["HVALS", "sample:hash"]
+  """
+  @spec hvals(binary() | map(), keyword()) :: list()
+  def hvals(key, opts \\ []) do
+    ["HVALS", hash_key(key, opts)]
+  end
+
+  @doc """
+  Builds `HINCRBY` with an integer increment.
+
+      Rediscl.Query.Api.hincrby("sample:hash", "score", -2) ==
+        ["HINCRBY", "sample:hash", "score", -2]
+  """
+  @spec hincrby(binary() | map(), hash_arg(), integer(), keyword()) :: list()
+  def hincrby(key, field, increment, opts \\ []) when is_integer(increment) do
+    ["HINCRBY", hash_key(key, opts), hash_arg(field, opts), increment]
+  end
+
+  @doc """
+  Builds `HINCRBYFLOAT` with a decimal binary increment.
+
+      Rediscl.Query.Api.hincrbyfloat("sample:hash", "score", "0.25") ==
+        ["HINCRBYFLOAT", "sample:hash", "score", "0.25"]
+  """
+  @spec hincrbyfloat(binary() | map(), hash_arg(), binary(), keyword()) :: list()
+  def hincrbyfloat(key, field, increment, opts \\ []) when is_binary(increment) do
+    ["HINCRBYFLOAT", hash_key(key, opts), hash_arg(field, opts), increment]
+  end
+
+  @doc """
+  Builds `HSETNX` to set a field only if absent.
+
+      Rediscl.Query.Api.hsetnx("sample:hash", "color", "green") ==
+        ["HSETNX", "sample:hash", "color", "green"]
+  """
+  @spec hsetnx(binary() | map(), hash_arg(), hash_arg(), keyword()) :: list()
+  def hsetnx(key, field, value, opts \\ []) do
+    ["HSETNX", hash_key(key, opts), hash_arg(field, opts), hash_arg(value, opts)]
+  end
+
+  @doc """
+  Builds `HSCAN` for a cursor and optional scan arguments.
+
+      Rediscl.Query.Api.hscan("sample:hash", ["0", "COUNT", 10]) ==
+        ["HSCAN", "sample:hash", "0", "COUNT", 10]
+  """
+  @spec hscan(binary() | map(), nonempty_list(binary() | integer()), keyword()) :: list()
+  def hscan(key, [cursor | args], opts \\ []) when is_binary(cursor) or is_integer(cursor) do
+    unless Enum.all?(args, &(is_binary(&1) or is_integer(&1))) do
+      raise ArgumentError, "HSCAN arguments must be binaries or integers"
+    end
+
+    ["HSCAN", hash_key(key, opts), cursor | args]
+  end
+
+  defp hash_key(key, _opts) when is_binary(key), do: key
+
+  defp hash_key(key, opts) when is_map(key) do
+    if opts[:jsonable] == true and opts[:encode_key] == true do
+      to_jstring(key, Keyword.get(opts, :json_opts, []))
+    else
+      raise ArgumentError, "map hash keys require jsonable: true and encode_key: true"
+    end
+  end
+
+  defp hash_arg(value, _opts) when is_binary(value) or is_integer(value), do: value
+
+  defp hash_arg(value, opts) when is_map(value) do
+    if opts[:jsonable] == true do
+      to_jstring(value, Keyword.get(opts, :json_opts, []))
+    else
+      raise ArgumentError, "map hash fields and values require jsonable: true"
+    end
+  end
+
   @doc """
   Builds `SADD` for adding set members. Pass a list even for one item; entries
   follow the key in input order.
