@@ -1168,6 +1168,78 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "OK"} = set
   end
 
+  test "SETEX and PSETEX replace both the value and the expiration in their own units" do
+    owned = key("expiration-units")
+
+    assert Query.set_ex(owned, 60, "a") == {:ok, "OK"}
+    assert Query.get(owned) == {:ok, "a"}
+    assert {:ok, setex_ttl} = Query.command("PTTL", owned)
+    assert String.to_integer(setex_ttl) in 30_000..60_000
+
+    assert Query.pset_ex(owned, 120_000, "b") == {:ok, "OK"}
+    assert Query.get(owned) == {:ok, "b"}
+    assert {:ok, psetex_ttl} = Query.command("PTTL", owned)
+    assert String.to_integer(psetex_ttl) in 90_000..120_000
+
+    assert Query.set_ex(owned, 60, "c") == {:ok, "OK"}
+    assert Query.get(owned) == {:ok, "c"}
+    assert {:ok, replaced_ttl} = Query.command("PTTL", owned)
+    assert String.to_integer(replaced_ttl) in 30_000..60_000
+  end
+
+  test "SETEX and PSETEX reject nonpositive durations without changing the value or expiration" do
+    owned = key("invalid-expiration")
+    assert Query.pset_ex(owned, 120_000, "original") == {:ok, "OK"}
+
+    for setter <- [&Query.set_ex/3, &Query.pset_ex/3], duration <- [0, -1] do
+      assert {:ok, before_ttl} = Query.command("PTTL", owned)
+      assert {:error, message} = setter.(owned, duration, "replacement")
+      assert String.starts_with?(message, "invalid expire time")
+      assert Query.get(owned) == {:ok, "original"}
+
+      assert {:ok, after_ttl} = Query.command("PTTL", owned)
+      after_ms = String.to_integer(after_ttl)
+      assert after_ms in 90_000..120_000
+      assert after_ms <= String.to_integer(before_ttl)
+    end
+  end
+
+  test "SETNX inserts once and preserves an existing expiring value and its TTL" do
+    owned = key("setnx-once")
+    assert Query.set_nx(owned, "first") == {:ok, "1"}
+    assert Query.set_nx(owned, "second") == {:ok, "0"}
+    assert Query.get(owned) == {:ok, "first"}
+
+    expiring = key("setnx-expiring")
+    assert Query.set_ex(expiring, 60, "original") == {:ok, "OK"}
+    assert {:ok, before_ttl} = Query.command("PTTL", expiring)
+
+    assert Query.set_nx(expiring, "replacement") == {:ok, "0"}
+    assert Query.get(expiring) == {:ok, "original"}
+    assert {:ok, after_ttl} = Query.command("PTTL", expiring)
+    after_ms = String.to_integer(after_ttl)
+    assert after_ms > 0
+    assert after_ms <= String.to_integer(before_ttl)
+  end
+
+  test "stores JSON values under the raw JSON key when both encoding options are enabled" do
+    owned = key(%{"case" => "json-writes"})
+    opts = [jsonable: true, encode_key: true]
+    raw_key = Jason.encode!(owned)
+    first = %{"payload" => "setnx"}
+    second = %{"payload" => "setex"}
+    third = %{"payload" => "psetex"}
+
+    assert Query.set_nx(owned, first, opts) == {:ok, "1"}
+    assert Query.get(raw_key) == {:ok, Jason.encode!(first)}
+
+    assert Query.set_ex(owned, 60, second, opts) == {:ok, "OK"}
+    assert Query.get(raw_key) == {:ok, Jason.encode!(second)}
+
+    assert Query.pset_ex(owned, 120_000, third, opts) == {:ok, "OK"}
+    assert Query.get(raw_key) == {:ok, Jason.encode!(third)}
+  end
+
   test "set_ex/3 with given key, seconds and value" do
     {:ok, "OK"} = Query.set_ex(key("setex"), 10, "value")
   end
