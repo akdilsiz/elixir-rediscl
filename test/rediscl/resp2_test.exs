@@ -252,7 +252,8 @@ defmodule Rediscl.RESP2Test do
   defp decoded(wire, opts), do: RESP2.feed(RESP2.new(opts), wire)
 
   defp feed_bytes(wire) do
-    <<initial::binary-size(byte_size(wire) - 1), last::binary>> = wire
+    initial_size = byte_size(wire) - 1
+    <<initial::binary-size(initial_size), last::binary>> = wire
 
     state =
       for <<byte <- initial>>, reduce: RESP2.new() do

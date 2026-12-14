@@ -1921,7 +1921,7 @@ defmodule Rediscl.Query do
 
   @doc false
   @spec query!(List.t(), Keyword.t()) :: any()
-  defp query!(command, opts \\ []) when is_list(command) do
+  defp query!(command, opts) when is_list(command) do
     case query(command, opts) do
       {:ok, response} ->
         response
