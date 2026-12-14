@@ -153,11 +153,49 @@ defmodule Rediscl.Query do
   """
   def get!(key, opts \\ []), do: query!(Api.get(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Returns the bytes from `start` to `stop` using GETRANGE.
+
+  Offsets are zero-based and inclusive. `-1` refers to the last byte.
+  A range may split a UTF-8 character. A missing key or a start offset
+  past the end of the value returns `{:ok, ""}` by default.
+
+  Use `jsonable: true` to encode map keys. Binary keys remain unchanged.
+  Responses are raw by default. Use `json_response: true` only if the
+  returned bytes form a complete JSON value.
+
+  ## Examples
+
+  Assuming `"greeting"` contains `"hello"` and `"missing"` does not exist:
+
+      Rediscl.Query.get_range("greeting", 0, 1)   # => {:ok, "he"}
+      Rediscl.Query.get_range("greeting", -2, -1) # => {:ok, "lo"}
+      Rediscl.Query.get_range("greeting", 10, 20) # => {:ok, ""}
+      Rediscl.Query.get_range("missing", 0, -1)   # => {:ok, ""}
+  """
   def get_range(key, start, stop, opts \\ []),
     do: query(Api.get_range(key, start, stop, opts), opts)
 
-  @doc ""
+  @doc """
+  Atomically sets `key` to `value` and returns its previous value using GETSET.
+
+  If the key did not exist, Rediscl returns `{:error, :undefined}` even though
+  the new value was written. Do not retry the write for this response.
+  A `WRONGTYPE` error leaves the existing value unchanged.
+
+  Use `jsonable: true` and `encode_key: true` together to encode map keys.
+  Binary inputs remain unchanged. Responses are raw by default.
+  Use `json_response: true` to decode the previous value as JSON.
+
+  ## Examples
+
+  Assuming `"status"` does not exist initially:
+
+      Rediscl.Query.get_set("status", "pending") # => {:error, :undefined}
+      Rediscl.Query.get("status")                # => {:ok, "pending"}
+      Rediscl.Query.get_set("status", "ready")   # => {:ok, "pending"}
+      Rediscl.Query.get("status")                # => {:ok, "ready"}
+  """
   def get_set(key, value, opts \\ []),
     do: query(Api.get_set(key, value, opts), opts)
 

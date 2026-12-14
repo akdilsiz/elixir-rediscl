@@ -1249,6 +1249,29 @@ defmodule Rediscl.QueryTest do
     {:ok, "Hello"} = Query.get_range(key(%{key: :getrange}), 0, 4, [{:jsonable, true}])
   end
 
+  test "get_range uses zero-based inclusive byte offsets, including negative offsets" do
+    owned = key("get_range_utf8_bytes")
+    assert Query.set(owned, "aéz") == {:ok, "OK"}
+
+    assert Query.get_range(owned, 0, 1) == {:ok, <<?a, 0xC3>>}
+    assert Query.get_range(owned, -2, -1) == {:ok, <<0xA9, ?z>>}
+  end
+
+  test "get_range returns an empty binary when the start is past the end" do
+    owned = key("get_range_past_end")
+    assert Query.set(owned, "a") == {:ok, "OK"}
+
+    assert Query.get_range(owned, 1, 2) == {:ok, ""}
+  end
+
+  test "get_range returns an empty binary without creating a missing key" do
+    owned = key("get_range_missing")
+    assert Query.exists(owned) == {:ok, "0"}
+
+    assert Query.get_range(owned, 0, -1) == {:ok, ""}
+    assert Query.exists(owned) == {:ok, "0"}
+  end
+
   test "get_set/2 with given key and value" do
     {:ok, "OK"} = Query.set(key("get_set"), 1)
 
@@ -1267,6 +1290,34 @@ defmodule Rediscl.QueryTest do
     {:ok, "1"} = Query.get_set(key(%{key: :getset}), 2, [{:jsonable, true}, {:encode_key, true}])
 
     {:ok, "2"} = Query.get(key(%{key: :getset}), [{:jsonable, true}])
+  end
+
+  test "get_set stores the new value even when the old value is undefined" do
+    owned = key("get_set_missing")
+    assert Query.exists(owned) == {:ok, "0"}
+
+    assert Query.get_set(owned, "new") == {:error, :undefined}
+    assert Query.get(owned) == {:ok, "new"}
+    assert Query.exists(owned) == {:ok, "1"}
+  end
+
+  test "get_set returns an empty old value and stores the replacement" do
+    owned = key("get_set_empty")
+    assert Query.set(owned, "") == {:ok, "OK"}
+
+    assert Query.get_set(owned, "replacement") == {:ok, ""}
+    assert Query.get(owned) == {:ok, "replacement"}
+  end
+
+  test "get_range and get_set reject a set without changing its members" do
+    owned = key("range_and_get_set_wrongtype")
+    assert Query.sadd(owned, "member") == {:ok, "1"}
+
+    assert {:error, "WRONGTYPE " <> _} = Query.get_range(owned, 0, -1)
+    assert Query.smembers(owned) == {:ok, ["member"]}
+
+    assert {:error, "WRONGTYPE " <> _} = Query.get_set(owned, "replacement")
+    assert Query.smembers(owned) == {:ok, ["member"]}
   end
 
   test "strlen/1 with given key" do
