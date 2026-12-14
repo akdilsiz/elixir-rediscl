@@ -1,5 +1,5 @@
 defmodule Rediscl.Query.PipeTest do
-  use ExUnit.Case, [async: true]
+  use ExUnit.Case, async: true
   doctest Rediscl
 
   import Rediscl.Query.Pipe
@@ -382,7 +382,14 @@ defmodule Rediscl.Query.PipeTest do
   test "score and lex range opt-in is independent of the older read options" do
     range = {:zrangebyscore, ["k", -9, -2]}
     old_commands = [zcard: "k", smembers: "k", zscore: ["k", "a"], zrange: ["k", 0, -1]]
-    old_opts = [cardinality: true, set_reads: true, sorted_set_reads: true, sorted_set_ranges: true]
+
+    old_opts = [
+      cardinality: true,
+      set_reads: true,
+      sorted_set_reads: true,
+      sorted_set_ranges: true
+    ]
+
     opts = [{:sorted_set_by_score_lex, true} | old_opts]
 
     expected = [
@@ -1168,6 +1175,271 @@ defmodule Rediscl.Query.PipeTest do
   test "doesnt genreate with invalid build decrby parameters" do
     assert_raise ArgumentError, fn ->
       build(:decrby, [1, false])
+    end
+  end
+
+  test "encodes ordered expiration commands with integer times and binary keys" do
+    key = <<0, 255>>
+
+    assert build_ordered(
+             [
+               ttl: key,
+               pttl: key,
+               expire: [key, -2],
+               pexpire: [key, 0],
+               expireat: [key, 1_800_000_123],
+               pexpireat: [key, 1_800_000_123_456],
+               persist: key,
+               ttl: key
+             ],
+             expiration: true
+           ) == [
+             ["TTL", <<0, 255>>],
+             ["PTTL", <<0, 255>>],
+             ["EXPIRE", <<0, 255>>, -2],
+             ["PEXPIRE", <<0, 255>>, 0],
+             ["EXPIREAT", <<0, 255>>, 1_800_000_123],
+             ["PEXPIREAT", <<0, 255>>, 1_800_000_123_456],
+             ["PERSIST", <<0, 255>>],
+             ["TTL", <<0, 255>>]
+           ]
+  end
+
+  test "encodes ordered list commands without changing raw list members" do
+    assert build_ordered(
+             [
+               llen: "list",
+               lindex: ["list", -1],
+               lpop: "list",
+               rpop: ["list", 2],
+               ltrim: ["list", 0, -2],
+               linsert: ["list", :before, <<0, 255>>, "null"],
+               lpos: ["list", <<0, 255>>],
+               linsert: ["list", :after, "null", ""],
+               lpop: ["list", 0],
+               rpop: "list"
+             ],
+             list_commands: true
+           ) == [
+             ["LLEN", "list"],
+             ["LINDEX", "list", -1],
+             ["LPOP", "list"],
+             ["RPOP", "list", 2],
+             ["LTRIM", "list", 0, -2],
+             ["LINSERT", "list", "BEFORE", <<0, 255>>, "null"],
+             ["LPOS", "list", <<0, 255>>],
+             ["LINSERT", "list", "AFTER", "null", ""],
+             ["LPOP", "list", 0],
+             ["RPOP", "list"]
+           ]
+  end
+
+  test "encodes ordered hash commands with raw fields, values and ordered field lists" do
+    assert build_ordered(
+             [
+               hset: ["hash", <<0, 255>>, "null"],
+               hget: ["hash", <<0, 255>>],
+               hmget: ["hash", [<<0, 255>>, "", <<0, 255>>]],
+               hgetall: "hash",
+               hdel: ["hash", ""],
+               hdel: ["hash", [<<0, 255>>, "", <<0, 255>>]],
+               hexists: ["hash", ""],
+               hlen: "hash",
+               hkeys: "hash",
+               hvals: "hash",
+               hincrby: ["hash", "counter", -3],
+               hincrbyfloat: ["hash", "counter", "-0.250"],
+               hsetnx: ["hash", "", <<0, 255>>],
+               hscan: ["hash", [0]],
+               hscan: [<<0, 255>>, ["0007", "cOuNt", 3, "mAtCh", <<255, 42>>]],
+               hscan: ["hash", [2, "MaTcH", "", "CoUnT", 1]]
+             ],
+             hash_commands: true
+           ) == [
+             ["HSET", "hash", <<0, 255>>, "null"],
+             ["HGET", "hash", <<0, 255>>],
+             ["HMGET", "hash", <<0, 255>>, "", <<0, 255>>],
+             ["HGETALL", "hash"],
+             ["HDEL", "hash", ""],
+             ["HDEL", "hash", <<0, 255>>, "", <<0, 255>>],
+             ["HEXISTS", "hash", ""],
+             ["HLEN", "hash"],
+             ["HKEYS", "hash"],
+             ["HVALS", "hash"],
+             ["HINCRBY", "hash", "counter", -3],
+             ["HINCRBYFLOAT", "hash", "counter", "-0.250"],
+             ["HSETNX", "hash", "", <<0, 255>>],
+             ["HSCAN", "hash", 0],
+             ["HSCAN", <<0, 255>>, "0007", "cOuNt", 3, "mAtCh", <<255, 42>>],
+             ["HSCAN", "hash", 2, "MaTcH", "", "CoUnT", 1]
+           ]
+  end
+
+  test "preserves repeated commands and mixes new options with existing ordered commands" do
+    commands = [
+      get: "value",
+      ttl: "hash",
+      hget: ["hash", "field"],
+      lpop: ["list", 0],
+      sadd: ["set", "one"],
+      ttl: "hash",
+      lpop: "list",
+      hget: ["hash", "field"],
+      get: "value"
+    ]
+
+    expected = [
+      ["GET", "value"],
+      ["TTL", "hash"],
+      ["HGET", "hash", "field"],
+      ["LPOP", "list", 0],
+      ["SADD", "set", "one"],
+      ["TTL", "hash"],
+      ["LPOP", "list"],
+      ["HGET", "hash", "field"],
+      ["GET", "value"]
+    ]
+
+    opts = [hash_commands: true, set_writes: true, expiration: true, list_commands: true]
+    assert build_ordered(commands, opts) == expected
+    assert build_ordered(commands, Enum.reverse(opts)) == expected
+
+    assert build_ordered([get: "value", get: "value"], expiration: false) == [
+             ["GET", "value"],
+             ["GET", "value"]
+           ]
+  end
+
+  test "every new ordered command requires its own explicit opt-in" do
+    families = [
+      expiration: [
+        ttl: "key",
+        pttl: "key",
+        persist: "key",
+        expire: ["key", 10],
+        pexpire: ["key", 10],
+        expireat: ["key", 10],
+        pexpireat: ["key", 10]
+      ],
+      list_commands: [
+        llen: "list",
+        lindex: ["list", 0],
+        lpop: "list",
+        rpop: "list",
+        ltrim: ["list", 0, 1],
+        linsert: ["list", :after, "pivot", "item"],
+        lpos: ["list", "item"]
+      ],
+      hash_commands: [
+        hset: ["hash", "field", "value"],
+        hget: ["hash", "field"],
+        hmget: ["hash", ["field"]],
+        hgetall: "hash",
+        hdel: ["hash", "field"],
+        hexists: ["hash", "field"],
+        hlen: "hash",
+        hkeys: "hash",
+        hvals: "hash",
+        hincrby: ["hash", "field", 1],
+        hincrbyfloat: ["hash", "field", "1.0"],
+        hsetnx: ["hash", "field", "value"],
+        hscan: ["hash", [0]]
+      ]
+    ]
+
+    for {flag, commands} <- families, command <- commands do
+      other_flags = for {other, _} <- families, other != flag, do: {other, true}
+
+      assert_raise FunctionClauseError, fn -> build_ordered([command]) end
+      assert_raise FunctionClauseError, fn -> build_ordered([command], other_flags) end
+
+      assert_raise FunctionClauseError, fn ->
+        build_ordered([command], [{flag, false} | other_flags])
+      end
+    end
+  end
+
+  test "rejects malformed enabled expiration, list and hash arguments" do
+    invalid = [
+      expiration: [
+        ttl: ["key"],
+        pttl: :key,
+        persist: 1,
+        expire: ["key", "1"],
+        pexpire: ["key", 1.0],
+        expireat: [:key, 1],
+        pexpireat: ["key", 1, 2]
+      ],
+      list_commands: [
+        llen: ["list"],
+        lindex: ["list", "0"],
+        lpop: ["list", -1],
+        rpop: ["list", "1"],
+        ltrim: ["list", 0],
+        linsert: ["list", "BEFORE", "pivot", "item"],
+        linsert: ["list", :after, "pivot", %{raw: "item"}],
+        lpos: ["list", :member]
+      ],
+      hash_commands: [
+        hset: ["hash", "field", %{raw: "value"}],
+        hget: ["hash", :field],
+        hmget: ["hash", []],
+        hmget: ["hash", "field"],
+        hmget: ["hash", ["one", :two]],
+        hgetall: ["hash"],
+        hdel: ["hash", []],
+        hdel: ["hash", ["one", :two]],
+        hexists: ["hash", 0],
+        hlen: :hash,
+        hkeys: ["hash"],
+        hvals: ["hash"],
+        hincrby: ["hash", "field", "1"],
+        hincrbyfloat: ["hash", "field", 1.0],
+        hsetnx: ["hash", "field", :value],
+        hscan: ["hash", []],
+        hscan: ["hash", "0"],
+        hscan: ["hash", [-1]],
+        hscan: ["hash", ["-1"]],
+        hscan: ["hash", [0, "MATCH"]],
+        hscan: ["hash", [0, "MATCH", :pattern]],
+        hscan: ["hash", [0, "COUNT", 0]],
+        hscan: ["hash", [0, "COUNT", 2, "count", 3]],
+        hscan: ["hash", [0, "MATCH", "a*", "match", "b*"]],
+        hscan: ["hash", [0, "NOVALUES"]]
+      ]
+    ]
+
+    for {flag, commands} <- invalid, command <- commands do
+      assert_raise ArgumentError, fn -> build_ordered([command], [{flag, true}]) end
+    end
+  end
+
+  test "rejects invalid or duplicate ordered expiration, list and hash options" do
+    for flag <- [:expiration, :list_commands, :hash_commands] do
+      for value <- [nil, 0, "true", :enabled] do
+        assert_raise ArgumentError, fn -> build_ordered([get: "key"], [{flag, value}]) end
+      end
+
+      assert_raise ArgumentError, fn ->
+        build_ordered([get: "key"], [{flag, true}, {flag, true}])
+      end
+
+      assert_raise ArgumentError, fn ->
+        build_ordered([get: "key"], [{flag, false}, {flag, true}])
+      end
+    end
+  end
+
+  test "ordered list opt-ins do not enable multi-key commands" do
+    opts = [expiration: true, list_commands: true, hash_commands: true]
+
+    for command <- [
+          lmove: ["source", "destination", :left, :right],
+          rpoplpush: ["source", "destination"],
+          blpop: ["source", "destination", 0],
+          lmpop: [2, "source", "destination", :left]
+        ] do
+      assert_raise FunctionClauseError, fn -> build_ordered([command], opts) end
     end
   end
 end
