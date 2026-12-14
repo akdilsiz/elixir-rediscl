@@ -780,7 +780,31 @@ defmodule Rediscl.Query do
   def sinterstore(key, keys, opts \\ []),
     do: query(Api.sinterstore(key, keys, opts), opts)
 
-  @doc ""
+  @doc """
+  Checks whether a set contains a member.
+
+  By default, returns `{:ok, "1"}` if the member is present and `{:ok, "0"}`
+  if the member or the key is missing.
+
+  ## Examples
+
+  Suppose `"colors"` contains only `"blue"` and `"missing"` does not exist:
+
+      Rediscl.Query.sismember("colors", "blue")  # => {:ok, "1"}
+      Rediscl.Query.sismember("colors", "red")   # => {:ok, "0"}
+      Rediscl.Query.sismember("missing", "blue") # => {:ok, "0"}
+
+  Use `jsonable: true` to encode a map member as JSON. A map key also
+  requires `encode_key: true`. Binary keys and members pass through unchanged.
+  Starting with a new key:
+
+      key = %{"palette" => 4}
+      member = %{"color" => "red"}
+      opts = [jsonable: true, encode_key: true]
+      Rediscl.Query.sadd(key, [member, "blue"], opts) # => {:ok, "2"}
+      Rediscl.Query.sismember(key, member, opts)      # => {:ok, "1"}
+      Rediscl.Query.sismember(key, "blue", opts)      # => {:ok, "1"}
+  """
   def sismember(key, value, opts \\ []),
     do: query(Api.sismember(key, value, opts), opts)
 
