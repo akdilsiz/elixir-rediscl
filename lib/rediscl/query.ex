@@ -534,7 +534,22 @@ defmodule Rediscl.Query do
     do: query(Api.mset_nx(keys_and_values, opts), opts)
 
   @doc """
-    Del a keys
+  Deletes a single key or, on a standalone server, a nonempty list of keys
+  with one `DEL` command.
+
+  By default, the reply contains the number of distinct keys deleted as a
+  binary. Missing keys and duplicate entries do not increase the count.
+
+  With `jsonable: true`, map keys are JSON-encoded. Binary keys pass through
+  unchanged.
+
+  ## Examples
+
+      Rediscl.Query.set("demo:a", "red") # => {:ok, "OK"}
+      Rediscl.Query.del("demo:a")        # => {:ok, "1"}
+
+      Rediscl.Query.mset(["demo:b", "blue", "demo:c", "green"]) # => {:ok, "OK"}
+      Rediscl.Query.del(["demo:a", "demo:b", "demo:b", "demo:c"]) # => {:ok, "2"}
   """
   def del(keys, opts \\ []), do: query(Api.del(keys, opts), opts)
 
