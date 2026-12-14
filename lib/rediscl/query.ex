@@ -328,21 +328,50 @@ defmodule Rediscl.Query do
     do: query(Api.decr_by(key, decrement, opts), opts)
 
   @doc """
-    Multiple get a value with given keys redis client
+  Reads values in key order, including repeated keys. Sends one `MGET`
+  command to a standalone server without Cluster routing.
+
+  By default, each result is a raw binary or `:undefined` for a missing key
+  or a key holding a non-string value. An empty key list sends `MGET` without
+  arguments and returns a server error.
+
+  With `jsonable: true`, map keys are JSON-encoded and binary keys are unchanged.
+  The `json_response: true` option uses `decode!` on each reply and can raise
+  on missing or invalid JSON values. Use `mget_json/2` for per-key errors.
+
+  ## Examples
+
+  Suppose `"raw"` holds an empty binary, `"text"` holds the two quotes of a
+  JSON empty string, `"null"` holds JSON `null` and `"missing"` does not exist:
+
+      Rediscl.Query.mget(["raw", "text", "null", "missing", "text"])
+      # => {:ok, ["", ~s(""), "null", :undefined, ~s("")]}
   """
   def mget(keys, opts \\ []) when is_list(keys),
     do: query(Api.mget(keys, opts), opts)
 
   @doc """
   Reads JSON values in key order, keeping one result per key, including repeats.
+  An empty key list returns `{:ok, []}` locally. Otherwise, this uses one
+  `MGET` command on a standalone server without Cluster routing.
 
-  A missing or non-string key returns `{:error, :undefined}` in its slot.
+  A missing key or a non-string value yields `{:error, :undefined}` in its slot.
   JSON `null` returns `{:ok, nil}`. A decoder error returns `{:error, :invalid_json}`
   without discarding the other replies. A failed MGET returns its error directly.
 
   Key encoding follows `mget/2`. Values are always decoded, regardless of
   `:json_response`. The configured JSON library must provide `decode/2` with
   tagged results and receives `:json_response_opts`.
+
+  ## Examples
+
+  As in `mget/2`, `"raw"` holds an empty binary, `"text"` holds a JSON empty
+  string, `"null"` holds JSON `null` and `"missing"` does not exist. The empty
+  binary is not valid JSON, but the two quotes decode to an empty string:
+
+      Rediscl.Query.mget_json(["raw", "text", "null", "missing", "text"])
+      # => {:ok, [{:error, :invalid_json}, {:ok, ""}, {:ok, nil},
+      #           {:error, :undefined}, {:ok, ""}]}
   """
   @spec mget_json(list(), keyword()) ::
           {:ok, [{:ok, term()} | {:error, :undefined | :invalid_json}]} | {:error, term()}
