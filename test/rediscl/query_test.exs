@@ -1394,6 +1394,60 @@ defmodule Rediscl.QueryTest do
     {:ok, "5"} = Query.strlen(key(%{key: :strlen}), [{:jsonable, true}])
   end
 
+  test "INCR and DECR start missing counters at zero" do
+    assert Query.incr(key("counter-missing-incr")) == {:ok, "1"}
+    assert Query.decr(key("counter-missing-decr")) == {:ok, "-1"}
+  end
+
+  test "INCRBY and DECRBY apply negative steps to missing counters" do
+    assert Query.incr_by(key("counter-negative-incrby"), -3) == {:ok, "-3"}
+    assert Query.decr_by(key("counter-negative-decrby"), -3) == {:ok, "3"}
+  end
+
+  test "a JSON map counter can be read by its raw encoded key" do
+    owned = key(%{"counter" => "json-counter-raw-read"})
+
+    assert Query.incr_by(owned, 5, jsonable: true, encode_key: true) == {:ok, "5"}
+    assert Query.decr(owned, jsonable: true) == {:ok, "4"}
+    assert Query.get(Jason.encode!(owned)) == {:ok, "4"}
+  end
+
+  test "a counter reaches the signed 64-bit maximum and rejects overflow" do
+    owned = key("counter-int64-maximum")
+    maximum = "9223372036854775807"
+
+    assert Query.set(owned, "9223372036854775805") == {:ok, "OK"}
+    assert Query.incr_by(owned, 2) == {:ok, maximum}
+    assert Query.incr(owned) == {:error, "increment or decrement would overflow"}
+    assert Query.get(owned) == {:ok, maximum}
+  end
+
+  test "a counter reaches the signed 64-bit minimum and rejects underflow" do
+    owned = key("counter-int64-minimum")
+    minimum = "-9223372036854775808"
+
+    assert Query.set(owned, "-9223372036854775806") == {:ok, "OK"}
+    assert Query.decr_by(owned, 2) == {:ok, minimum}
+    assert Query.decr(owned) == {:error, "increment or decrement would overflow"}
+    assert Query.get(owned) == {:ok, minimum}
+  end
+
+  test "a counter operation leaves a non-integer string unchanged" do
+    owned = key("counter-non-integer")
+
+    assert Query.set(owned, "not an integer") == {:ok, "OK"}
+    assert Query.incr(owned) == {:error, "value is not an integer or out of range"}
+    assert Query.get(owned) == {:ok, "not an integer"}
+  end
+
+  test "a counter operation returns WRONGTYPE and leaves a set unchanged" do
+    owned = key("counter-wrongtype-set")
+
+    assert Query.sadd(owned, "member") == {:ok, "1"}
+    assert {:error, "WRONGTYPE " <> _} = Query.decr_by(owned, 1)
+    assert Query.smembers(owned) == {:ok, ["member"]}
+  end
+
   test "incr/1 with given key" do
     {:ok, "OK"} = Query.set(key("incr"), 1)
 

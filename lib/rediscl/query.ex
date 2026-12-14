@@ -230,21 +230,81 @@ defmodule Rediscl.Query do
   """
   def strlen(key, opts \\ []), do: query(Api.strlen(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Increments the integer at `key` by one, starting from zero if the key
+  is missing. By default, the reply contains the new value as a binary.
+
+  Values must fit in a signed 64-bit integer. Invalid integers, overflow
+  and `WRONGTYPE` errors leave the stored data unchanged.
+
+  Use `jsonable: true` to encode a map key. Binary keys pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key:
+
+      Rediscl.Query.incr("visits") # => {:ok, "1"}
+  """
   def incr(key, opts \\ []), do: query(Api.incr(key, opts), opts)
 
   @doc ""
   def incr_by_float(key, value, opts \\ []),
     do: query(Api.incr_by_float(key, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Adds `value` to the integer at `key`, starting from zero if the key is
+  missing. A negative increment decreases the counter. By default, the
+  reply contains the new value as a binary.
+
+  Values must fit in a signed 64-bit integer. Invalid integers, overflow
+  and `WRONGTYPE` errors leave the stored data unchanged.
+
+  Use `jsonable: true` and `encode_key: true` together to encode a map key.
+  Binary keys pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key:
+
+      Rediscl.Query.incr_by("balance", -5) # => {:ok, "-5"}
+  """
   def incr_by(key, value, opts \\ []),
     do: query(Api.incr_by(key, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Decrements the integer at `key` by one, starting from zero if the key
+  is missing. By default, the reply contains the new value as a binary.
+
+  Values must fit in a signed 64-bit integer. Invalid integers, overflow
+  and `WRONGTYPE` errors leave the stored data unchanged.
+
+  Use `jsonable: true` to encode a map key. Binary keys pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key:
+
+      Rediscl.Query.decr("stock") # => {:ok, "-1"}
+  """
   def decr(key, opts \\ []), do: query(Api.decr(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Subtracts `decrement` from the integer at `key`, starting from zero if
+  the key is missing. A negative decrement increases the counter. By
+  default, the reply contains the new value as a binary.
+
+  Values must fit in a signed 64-bit integer. Invalid integers, overflow
+  and `WRONGTYPE` errors leave the stored data unchanged.
+
+  Use `jsonable: true` and `encode_key: true` together to encode a map key.
+  Binary keys pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key:
+
+      Rediscl.Query.decr_by("credits", -5) # => {:ok, "5"}
+  """
   def decr_by(key, decrement, opts \\ []),
     do: query(Api.decr_by(key, decrement, opts), opts)
 
