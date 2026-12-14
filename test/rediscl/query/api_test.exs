@@ -116,6 +116,28 @@ defmodule Rediscl.Query.ApiTest do
     end
   end
 
+  test "incr_by_float preserves the binary key and decimal step" do
+    owned = "incr-by-float:raw-key"
+    step = "1.500"
+
+    assert Api.incr_by_float(owned, step, []) == ["INCRBYFLOAT", owned, step]
+
+    assert Api.incr_by_float(owned, step, jsonable: true, encode_key: true) ==
+             ["INCRBYFLOAT", owned, step]
+  end
+
+  test "incr_by_float encodes a map key only when both options are enabled" do
+    owned = %{"kind" => "incr-by-float"}
+    raw = ["INCRBYFLOAT", owned, "-0.250"]
+
+    assert Api.incr_by_float(owned, "-0.250", []) == raw
+    assert Api.incr_by_float(owned, "-0.250", jsonable: true) == raw
+    assert Api.incr_by_float(owned, "-0.250", encode_key: true) == raw
+
+    assert Api.incr_by_float(owned, "-0.250", jsonable: true, encode_key: true) ==
+             ["INCRBYFLOAT", Jason.encode!(owned), "-0.250"]
+  end
+
   test "mset/1" do
     assert ["MSET", "key:1", "value1", "key:2", "value2"] ==
              Api.mset(["key:1", "value1", "key:2", "value2"])

@@ -1472,6 +1472,56 @@ defmodule Rediscl.QueryTest do
     {:ok, "6"} = Query.incr_by(key(%{key: :incr_by}), 5, [{:jsonable, true}, {:encode_key, true}])
   end
 
+  test "incr_by_float starts a missing key at zero and accepts negative and zero steps" do
+    owned = key("incr-by-float-missing-negative-zero")
+    assert Query.exists(owned) == {:ok, "0"}
+
+    assert Query.incr_by_float(owned, "1.5") == {:ok, "1.5"}
+    assert Query.get(owned) == {:ok, "1.5"}
+
+    assert Query.incr_by_float(owned, "-0.25") == {:ok, "1.25"}
+    assert Query.get(owned) == {:ok, "1.25"}
+
+    assert Query.incr_by_float(owned, "0") == {:ok, "1.25"}
+    assert Query.get(owned) == {:ok, "1.25"}
+  end
+
+  test "incr_by_float updates the existing value at the JSON-encoded map key" do
+    owned = key(%{"case" => "incr-by-float-encoded-key"})
+    encoded = Jason.encode!(owned)
+
+    assert Query.set(encoded, "1.5") == {:ok, "OK"}
+
+    assert Query.incr_by_float(owned, "-0.25", jsonable: true, encode_key: true) ==
+             {:ok, "1.25"}
+
+    assert Query.get(encoded) == {:ok, "1.25"}
+  end
+
+  test "incr_by_float rejects an invalid step without changing the stored number" do
+    owned = key("incr-by-float-invalid-step")
+    assert Query.set(owned, "1.5") == {:ok, "OK"}
+
+    assert Query.incr_by_float(owned, "invalid") == {:error, "value is not a valid float"}
+    assert Query.get(owned) == {:ok, "1.5"}
+  end
+
+  test "incr_by_float rejects a nonnumeric value without changing it" do
+    owned = key("incr-by-float-nonnumeric-value")
+    assert Query.set(owned, "raw") == {:ok, "OK"}
+
+    assert Query.incr_by_float(owned, "1.5") == {:error, "value is not a valid float"}
+    assert Query.get(owned) == {:ok, "raw"}
+  end
+
+  test "incr_by_float returns WRONGTYPE without changing the set" do
+    owned = key("incr-by-float-wrongtype-set")
+    assert Query.sadd(owned, "member") == {:ok, "1"}
+
+    assert {:error, "WRONGTYPE " <> _} = Query.incr_by_float(owned, "1.5")
+    assert Query.smembers(owned) == {:ok, ["member"]}
+  end
+
   test "incr_by_float/2 with given key and value" do
     {:ok, "OK"} = Query.set(key("incr_by_float"), "1.1")
 
