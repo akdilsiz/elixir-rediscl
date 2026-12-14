@@ -1641,6 +1641,43 @@ defmodule Rediscl.QueryTest do
     assert {:ok, ["test3value", "test4value"]} = mget
   end
 
+  test "mget and mget_json preserve positions and duplicates for mixed values" do
+    raw_empty = key("mget-contract-raw-empty")
+    json_empty = key("mget-contract-json-empty")
+    json_null = key("mget-contract-json-null")
+    missing = key("mget-contract-missing")
+    set_key = key("mget-contract-set")
+
+    assert Query.set(raw_empty, "") == {:ok, "OK"}
+    assert Query.set(json_empty, ~s("")) == {:ok, "OK"}
+    assert Query.set(json_null, "null") == {:ok, "OK"}
+    assert Query.sadd(set_key, "member") == {:ok, "1"}
+
+    keys = [json_empty, missing, raw_empty, json_null, set_key, raw_empty, json_empty, missing]
+
+    assert Query.mget(keys) ==
+             {:ok, [~s(""), :undefined, "", "null", :undefined, "", ~s(""), :undefined]}
+
+    assert Query.mget_json(keys) ==
+             {:ok,
+              [
+                {:ok, ""},
+                {:error, :undefined},
+                {:error, :invalid_json},
+                {:ok, nil},
+                {:error, :undefined},
+                {:error, :invalid_json},
+                {:ok, ""},
+                {:error, :undefined}
+              ]}
+
+    assert Query.get(raw_empty) == {:ok, ""}
+    assert Query.get(json_empty) == {:ok, ~s("")}
+    assert Query.get(json_null) == {:ok, "null"}
+    assert Query.exists(missing) == {:ok, "0"}
+    assert Query.smembers(set_key) == {:ok, ["member"]}
+  end
+
   test "mget_json/1 keeps result slots for missing, invalid, null and repeated keys" do
     valid = key("mget-json:valid")
     missing = key("mget-json:missing")
