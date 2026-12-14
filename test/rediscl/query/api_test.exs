@@ -89,6 +89,33 @@ defmodule Rediscl.Query.ApiTest do
     assert Api.exists(key, opts) == ["EXISTS", key]
   end
 
+  test "INCR and DECR encode map keys with jsonable alone" do
+    key = %{"counter" => "api-unit-step"}
+    encoded = Jason.encode!(key)
+
+    assert Api.incr(key, jsonable: true) == ["INCR", encoded]
+    assert Api.decr(key, jsonable: true) == ["DECR", encoded]
+
+    for opts <- [[], [encode_key: true]] do
+      assert Api.incr(key, opts) == ["INCR", key]
+      assert Api.decr(key, opts) == ["DECR", key]
+    end
+  end
+
+  test "INCRBY and DECRBY require both options to encode map keys" do
+    key = %{"counter" => "api-signed-step"}
+    encoded = Jason.encode!(key)
+    opts = [jsonable: true, encode_key: true]
+
+    assert Api.incr_by(key, -3, opts) == ["INCRBY", encoded, -3]
+    assert Api.decr_by(key, -3, opts) == ["DECRBY", encoded, -3]
+
+    for opts <- [[], [jsonable: true], [encode_key: true]] do
+      assert Api.incr_by(key, -3, opts) == ["INCRBY", key, -3]
+      assert Api.decr_by(key, -3, opts) == ["DECRBY", key, -3]
+    end
+  end
+
   test "mset/1" do
     assert ["MSET", "key:1", "value1", "key:2", "value2"] ==
              Api.mset(["key:1", "value1", "key:2", "value2"])
