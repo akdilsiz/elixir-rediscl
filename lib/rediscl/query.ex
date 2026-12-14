@@ -99,7 +99,22 @@ defmodule Rediscl.Query do
   """
   def exists(key, opts \\ []), do: query(Api.exists(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Appends `value` to the string at `key`. By default, the reply contains
+  the new total byte length as a binary. A missing key starts as an empty
+  string. If the key holds a non-string value, APPEND returns a `WRONGTYPE`
+  error without changing it.
+
+  Use `jsonable: true` and `encode_key: true` together to encode a map key.
+  Binary keys and values pass through unchanged.
+
+  ## Examples
+
+  Assuming `"message"` contains `"Hello"`:
+
+      Rediscl.Query.append("message", " world") # => {:ok, "11"}
+      Rediscl.Query.get("message")              # => {:ok, "Hello world"}
+  """
   def append(key, value, opts \\ []),
     do: query(Api.append(key, value, opts), opts)
 
@@ -199,7 +214,20 @@ defmodule Rediscl.Query do
   def get_set(key, value, opts \\ []),
     do: query(Api.get_set(key, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Returns the byte length of the string at `key`, not its character count.
+  By default, the length is a binary. A missing key returns `{:ok, "0"}`.
+  If the key holds a non-string value, STRLEN returns a `WRONGTYPE` error.
+
+  Use `jsonable: true` to encode a map key. Binary keys pass through unchanged.
+
+  ## Examples
+
+  Assuming `"word"` contains the UTF-8 string `"café"` and `"missing"` does not exist:
+
+      Rediscl.Query.strlen("word")    # => {:ok, "5"}
+      Rediscl.Query.strlen("missing") # => {:ok, "0"}
+  """
   def strlen(key, opts \\ []), do: query(Api.strlen(key, opts), opts)
 
   @doc ""
@@ -277,7 +305,26 @@ defmodule Rediscl.Query do
   def set_nx(key, value, opts \\ []),
     do: query(Api.set_nx(key, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Overwrites bytes at the zero-based byte `offset` without shifting existing
+  bytes. By default, the reply contains the resulting byte length as a binary.
+
+  A missing key starts as an empty string. Writing a non-empty `value` beyond
+  the current length fills the gap with zero bytes. If the key holds a
+  non-string value, SETRANGE returns a `WRONGTYPE` error without changing it.
+
+  Use `jsonable: true` and `encode_key: true` together to encode a map key.
+  Binary keys and values pass through unchanged.
+
+  ## Examples
+
+  Assuming `"text"` contains `"Hello"` and `"buffer"` does not exist:
+
+      Rediscl.Query.set_range("text", 1, "a")    # => {:ok, "5"}
+      Rediscl.Query.get("text")                  # => {:ok, "Hallo"}
+      Rediscl.Query.set_range("buffer", 3, "ab") # => {:ok, "5"}
+      Rediscl.Query.get("buffer")                # => {:ok, <<0, 0, 0, "ab">>}
+  """
   def set_range(key, offset, value, opts \\ []),
     do: query(Api.set_range(key, offset, value, opts), opts)
 
