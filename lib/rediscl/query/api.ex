@@ -82,6 +82,100 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
+  Builds `TTL` to get the remaining lifetime in seconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.ttl("sample:key") ==
+        ["TTL", "sample:key"]
+  """
+  @spec ttl(binary() | map(), keyword()) :: list()
+  def ttl(key, opts \\ []) do
+    ["TTL", expiration_key(key, opts)]
+  end
+
+  @doc """
+  Builds `PTTL` to get the remaining lifetime in milliseconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.pttl("sample:key") ==
+        ["PTTL", "sample:key"]
+  """
+  @spec pttl(binary() | map(), keyword()) :: list()
+  def pttl(key, opts \\ []) do
+    ["PTTL", expiration_key(key, opts)]
+  end
+
+  @doc """
+  Builds `PERSIST` to remove the expiration without deleting the key.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.persist("sample:key") ==
+        ["PERSIST", "sample:key"]
+  """
+  @spec persist(binary() | map(), keyword()) :: list()
+  def persist(key, opts \\ []) do
+    ["PERSIST", expiration_key(key, opts)]
+  end
+
+  @doc """
+  Builds `EXPIRE` to set a relative lifetime in seconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.expire("sample:key", 60) ==
+        ["EXPIRE", "sample:key", 60]
+  """
+  @spec expire(binary() | map(), integer(), keyword()) :: list()
+  def expire(key, seconds, opts \\ []) when is_integer(seconds) do
+    ["EXPIRE", expiration_key(key, opts), seconds]
+  end
+
+  @doc """
+  Builds `PEXPIRE` to set a relative lifetime in milliseconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.pexpire("sample:key", 1_500) ==
+        ["PEXPIRE", "sample:key", 1_500]
+  """
+  @spec pexpire(binary() | map(), integer(), keyword()) :: list()
+  def pexpire(key, milliseconds, opts \\ []) when is_integer(milliseconds) do
+    ["PEXPIRE", expiration_key(key, opts), milliseconds]
+  end
+
+  @doc """
+  Builds `EXPIREAT` to set an absolute Unix timestamp in seconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.expire_at("sample:key", 2_000_000_000) ==
+        ["EXPIREAT", "sample:key", 2_000_000_000]
+  """
+  @spec expire_at(binary() | map(), integer(), keyword()) :: list()
+  def expire_at(key, unix_seconds, opts \\ []) when is_integer(unix_seconds) do
+    ["EXPIREAT", expiration_key(key, opts), unix_seconds]
+  end
+
+  @doc """
+  Builds `PEXPIREAT` to set an absolute Unix timestamp in milliseconds.
+  `jsonable: true` encodes a map key without requiring `:encode_key`.
+
+      Rediscl.Query.Api.pexpire_at("sample:key", 2_000_000_000_000) ==
+        ["PEXPIREAT", "sample:key", 2_000_000_000_000]
+  """
+  @spec pexpire_at(binary() | map(), integer(), keyword()) :: list()
+  def pexpire_at(key, unix_milliseconds, opts \\ []) when is_integer(unix_milliseconds) do
+    ["PEXPIREAT", expiration_key(key, opts), unix_milliseconds]
+  end
+
+  defp expiration_key(key, _opts) when is_binary(key), do: key
+
+  defp expiration_key(key, opts) when is_map(key) do
+    if Keyword.get(opts, :jsonable, false) do
+      to_jstring(key, Keyword.get(opts, :json_opts, []))
+    else
+      key
+    end
+  end
+
+  @doc """
   Builds `APPEND` with the key followed by the suffix to append.
 
   `jsonable: true` converts the value. Add `encode_key: true` to convert the

@@ -1185,6 +1185,121 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "OK"} = set
   end
 
+  test "sets relative expirations in seconds and milliseconds on the target only" do
+    owned = key("relative-expiration")
+    control = key("relative-expiration-control")
+    assert {:ok, "OK"} = Query.set(owned, "target")
+    assert {:ok, "OK"} = Query.set(control, "control")
+
+    assert {:ok, "1"} = Query.expire(owned, 300)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 240_000..300_000
+    assert {:ok, ttl} = Query.ttl(owned)
+    assert String.to_integer(ttl) in 240..300
+
+    assert {:ok, "1"} = Query.pexpire(owned, 180_123)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 120_000..180_123
+    assert {:ok, pttl} = Query.pttl(owned, json_response: true)
+    assert pttl in 120_000..180_123
+
+    assert {:ok, "target"} = Query.get(owned)
+    assert {:ok, "control"} = Query.get(control)
+    assert {:ok, "-1"} = Query.command("PTTL", control)
+  end
+
+  test "sets absolute expirations in Unix seconds and milliseconds on the target only" do
+    owned = key("absolute-expiration")
+    control = key("absolute-expiration-control")
+    assert {:ok, "OK"} = Query.set(owned, "target")
+    assert {:ok, "OK"} = Query.set(control, "control")
+
+    assert {:ok, "1"} = Query.expire_at(owned, System.system_time(:second) + 300)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 240_000..300_000
+
+    expires_at_ms = System.system_time(:millisecond) + 180_321
+    assert {:ok, "1"} = Query.pexpire_at(owned, expires_at_ms)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 120_000..182_000
+
+    assert {:ok, "target"} = Query.get(owned)
+    assert {:ok, "control"} = Query.get(control)
+    assert {:ok, "-1"} = Query.command("PTTL", control)
+  end
+
+  test "persists an expiring key once without changing its value" do
+    owned = key("persist-expiration")
+    assert {:ok, "OK"} = Query.set(owned, "target")
+    assert {:ok, "-1"} = Query.pttl(owned)
+
+    assert {:ok, 1} = Query.expire(owned, 300, json_response: true)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 240_000..300_000
+
+    assert {:ok, "1"} = Query.persist(owned)
+    assert {:ok, "-1"} = Query.command("PTTL", owned)
+    assert {:ok, "-1"} = Query.ttl(owned)
+    assert {:ok, 0} = Query.persist(owned, json_response: true)
+    assert {:ok, "-1"} = Query.command("PTTL", owned)
+    assert {:ok, "target"} = Query.get(owned)
+  end
+
+  test "reports a missing key without creating it" do
+    owned = key("missing-expiration")
+    now_ms = System.system_time(:millisecond)
+
+    assert {:ok, "-2"} = Query.ttl(owned)
+    assert {:ok, "-2"} = Query.pttl(owned)
+    assert {:ok, -2} = Query.ttl(owned, json_response: true)
+    assert {:ok, "0"} = Query.persist(owned)
+    assert {:ok, "0"} = Query.expire(owned, 300)
+    assert {:ok, "0"} = Query.pexpire(owned, 180_123)
+    assert {:ok, "0"} = Query.expire_at(owned, div(now_ms, 1_000) + 300)
+    assert {:ok, "0"} = Query.pexpire_at(owned, now_ms + 180_321)
+    assert {:ok, "-2"} = Query.command("PTTL", owned)
+  end
+
+  test "removes the key immediately for zero durations and past timestamps" do
+    owned = key("immediate-expiration")
+    now_ms = System.system_time(:millisecond)
+
+    for {expire, time} <- [
+          {&Query.expire/2, 0},
+          {&Query.pexpire/2, 0},
+          {&Query.expire_at/2, div(now_ms, 1_000) - 300},
+          {&Query.pexpire_at/2, now_ms - 300_000}
+        ] do
+      assert {:ok, "OK"} = Query.set(owned, "target")
+      assert {:ok, "-1"} = Query.command("PTTL", owned)
+      assert {:ok, "1"} = expire.(owned, time)
+      assert {:ok, "-2"} = Query.command("PTTL", owned)
+    end
+  end
+
+  test "addresses a map key by its independently encoded JSON bytes" do
+    owned = key(%{"id" => "json-expiration"})
+    physical = Jason.encode!(owned)
+    assert {:ok, "OK"} = Query.set(physical, "v")
+    assert {:ok, "-1"} = Query.ttl(owned, jsonable: true)
+
+    assert {:ok, "1"} = Query.pexpire(owned, 180_123, jsonable: true)
+    assert {:ok, remaining} = Query.command("PTTL", physical)
+    assert String.to_integer(remaining) in 120_000..180_123
+    assert {:ok, "v"} = Query.get(physical)
+  end
+
+  test "preserves NUL and non-UTF-8 bytes in binary keys with JSON enabled" do
+    owned = key(<<"binary-expiration", 0, 255>>)
+    assert {:ok, "OK"} = Query.set(owned, "v")
+    assert {:ok, "-1"} = Query.pttl(owned, jsonable: true)
+
+    assert {:ok, "1"} = Query.pexpire(owned, 180_123, jsonable: true)
+    assert {:ok, remaining} = Query.command("PTTL", owned)
+    assert String.to_integer(remaining) in 120_000..180_123
+    assert {:ok, "v"} = Query.get(owned)
+  end
+
   test "SETEX and PSETEX replace both the value and the expiration in their own units" do
     owned = key("expiration-units")
 
