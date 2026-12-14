@@ -244,6 +244,40 @@ defmodule Rediscl.RESP2Test do
     assert feed_bytes(wire) == {:ok, {:bulk, payload}, ""}
   end
 
+  test "detaches a small bulk payload from a carrier with a large second frame" do
+    payload = :binary.copy(<<0, 255, 13, 10>>, 128)
+    next_payload = :binary.copy(<<14, 0, 255, 9>>, 16_384)
+    tail = IO.iodata_to_binary(["$65536\r\n", next_payload, "\r\n"])
+    frame = IO.iodata_to_binary(["$512\r\n", payload, "\r\n", tail])
+    view = binary_part(frame, 6, 512)
+
+    assert view == payload
+    assert :binary.referenced_byte_size(view) > 2 * byte_size(payload)
+
+    assert {:ok, {:bulk, decoded}, remainder} = RESP2.feed(RESP2.new(), frame)
+    assert decoded == payload
+    assert remainder == tail
+    assert :binary.referenced_byte_size(decoded) == byte_size(payload)
+    assert {:ok, {:bulk, ^next_payload}, ""} = RESP2.feed(RESP2.new(), remainder)
+  end
+
+  test "detaches a small trailing frame from a carrier with a large first bulk" do
+    payload = :binary.copy(<<14, 0, 255, 9>>, 16_384)
+    next_payload = :binary.copy(<<0, 255, 13, 10>>, 128)
+    tail = IO.iodata_to_binary(["$512\r\n", next_payload, "\r\n"])
+    frame = IO.iodata_to_binary(["$65536\r\n", payload, "\r\n", tail])
+    view = binary_part(frame, byte_size(frame) - byte_size(tail), byte_size(tail))
+
+    assert view == tail
+    assert :binary.referenced_byte_size(view) > 2 * byte_size(tail)
+
+    assert {:ok, {:bulk, decoded}, remainder} = RESP2.feed(RESP2.new(), frame)
+    assert decoded == payload
+    assert remainder == tail
+    assert :binary.referenced_byte_size(remainder) == byte_size(tail)
+    assert {:ok, {:bulk, ^next_payload}, ""} = RESP2.feed(RESP2.new(), remainder)
+  end
+
   defp encoded(command, opts \\ []) do
     assert {:ok, iodata} = RESP2.encode(command, opts)
     IO.iodata_to_binary(iodata)
