@@ -696,6 +696,111 @@ defmodule Rediscl.Query do
   def del(keys, opts \\ []), do: query(Api.del(keys, opts), opts)
 
   @doc """
+  Returns the list length as a binary by default, or `{:ok, "0"}` for a
+  missing key. These list commands preserve binary keys. Map keys require
+  `jsonable: true` and `encode_key: true`; use the same `:json_opts` used to
+  store the key.
+
+  ## Examples
+
+  Given a missing list:
+
+      Rediscl.Query.llen("sample:list")
+      # => {:ok, "0"}
+  """
+  def llen(key, opts \\ []), do: query(Api.llen(key, opts), opts)
+
+  @doc """
+  Returns the member at a zero-based index. Negative indexes count from the
+  tail. A missing key or out-of-range index returns `{:error, :undefined}`.
+
+  ## Examples
+
+  Given a list containing `["a", "b", "c"]`:
+
+      Rediscl.Query.lindex("sample:list", -1)
+      # => {:ok, "c"}
+  """
+  def lindex(key, index, opts \\ []), do: query(Api.lindex(key, index, opts), opts)
+
+  @doc """
+  Removes and returns the first member as a binary by default. With a count,
+  returns up to that many members in a list, head first, even for a count of
+  one. A missing key returns `{:error, :undefined}`. Pass `nil` for no count
+  with options.
+
+  ## Examples
+
+  Given a list containing `["a", "b", "c"]`:
+
+      Rediscl.Query.lpop("sample:list", 2)
+      # => {:ok, ["a", "b"]}
+  """
+  def lpop(key, count \\ nil, opts \\ []),
+    do: query(Api.lpop(key, count, opts), opts)
+
+  @doc """
+  Removes and returns the last member as a binary by default. With a count,
+  returns up to that many members in a list, tail first, even for a count of
+  one. A missing key returns `{:error, :undefined}`. Pass `nil` for no count
+  with options.
+
+  ## Examples
+
+  Given a list containing `["a", "b", "c"]`:
+
+      Rediscl.Query.rpop("sample:list", 2)
+      # => {:ok, ["c", "b"]}
+  """
+  def rpop(key, count \\ nil, opts \\ []),
+    do: query(Api.rpop(key, count, opts), opts)
+
+  @doc """
+  Keeps the inclusive range from `start` to `stop`. Negative indexes count
+  from the tail. An empty range removes the key. A missing key also returns
+  `{:ok, "OK"}`.
+
+  ## Examples
+
+  To keep all but the last member:
+
+      Rediscl.Query.ltrim("sample:list", 0, -2)
+      # => {:ok, "OK"}
+  """
+  def ltrim(key, start, stop, opts \\ []),
+    do: query(Api.ltrim(key, start, stop, opts), opts)
+
+  @doc """
+  Inserts before or after the first matching pivot. Returns the new length as
+  a binary by default, `{:ok, "0"}` for a missing key or `{:ok, "-1"}` if the
+  pivot is absent. Map pivots and values require `jsonable: true` and use
+  `:json_opts`.
+
+  ## Examples
+
+  Given a list containing `["a", "c"]`:
+
+      Rediscl.Query.linsert("sample:list", :after, "a", "b")
+      # => {:ok, "3"}
+  """
+  def linsert(key, position, pivot, value, opts \\ []),
+    do: query(Api.linsert(key, position, pivot, value, opts), opts)
+
+  @doc """
+  Returns the first zero-based matching index as a binary by default, or
+  `{:error, :undefined}` if the key or member is missing. Map members require
+  `jsonable: true` and use `:json_opts`.
+
+  ## Examples
+
+  Given a list containing `["a", "b", "b"]`:
+
+      Rediscl.Query.lpos("sample:list", "b")
+      # => {:ok, "1"}
+  """
+  def lpos(key, value, opts \\ []), do: query(Api.lpos(key, value, opts), opts)
+
+  @doc """
   Prepends values one at a time, so they appear in reverse order. LPUSH
   keeps duplicates and returns the new total length.
 

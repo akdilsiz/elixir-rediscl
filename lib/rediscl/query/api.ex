@@ -654,6 +654,111 @@ defmodule Rediscl.Query.Api do
   end
 
   @doc """
+  Builds `LLEN` for a single list key.
+
+      Rediscl.Query.Api.llen("sample:list") ==
+        ["LLEN", "sample:list"]
+  """
+  @spec llen(binary() | map(), keyword()) :: list()
+  def llen(key, opts \\ []) do
+    ["LLEN", list_key(key, opts)]
+  end
+
+  @doc """
+  Builds `LINDEX` with a zero-based index or negative offset.
+
+      Rediscl.Query.Api.lindex("sample:list", -1) ==
+        ["LINDEX", "sample:list", -1]
+  """
+  @spec lindex(binary() | map(), integer(), keyword()) :: list()
+  def lindex(key, index, opts \\ []) when is_integer(index) do
+    ["LINDEX", list_key(key, opts), index]
+  end
+
+  @doc """
+  Builds `LPOP` without a count when it is `nil`.
+
+      Rediscl.Query.Api.lpop("sample:list", 2) ==
+        ["LPOP", "sample:list", 2]
+  """
+  @spec lpop(binary() | map(), integer() | nil, keyword()) :: list()
+  def lpop(key, count \\ nil, opts \\ []) when is_nil(count) or is_integer(count) do
+    ["LPOP", list_key(key, opts) | List.wrap(count)]
+  end
+
+  @doc """
+  Builds `RPOP` without a count when it is `nil`.
+
+      Rediscl.Query.Api.rpop("sample:list", 2) ==
+        ["RPOP", "sample:list", 2]
+  """
+  @spec rpop(binary() | map(), integer() | nil, keyword()) :: list()
+  def rpop(key, count \\ nil, opts \\ []) when is_nil(count) or is_integer(count) do
+    ["RPOP", list_key(key, opts) | List.wrap(count)]
+  end
+
+  @doc """
+  Builds `LTRIM` with inclusive start and stop indexes.
+
+      Rediscl.Query.Api.ltrim("sample:list", 0, -2) ==
+        ["LTRIM", "sample:list", 0, -2]
+  """
+  @spec ltrim(binary() | map(), integer(), integer(), keyword()) :: list()
+  def ltrim(key, start, stop, opts \\ []) when is_integer(start) and is_integer(stop) do
+    ["LTRIM", list_key(key, opts), start, stop]
+  end
+
+  @doc """
+  Builds `LINSERT` before or after the first matching pivot.
+
+      Rediscl.Query.Api.linsert("sample:list", :after, "a", "b") ==
+        ["LINSERT", "sample:list", "AFTER", "a", "b"]
+  """
+  @spec linsert(
+          binary() | map(),
+          :before | :after,
+          binary() | integer() | map(),
+          binary() | integer() | map(),
+          keyword()
+        ) :: list()
+  def linsert(key, position, pivot, value, opts \\ []) when position in [:before, :after] do
+    direction = if position == :before, do: "BEFORE", else: "AFTER"
+
+    ["LINSERT", list_key(key, opts), direction, list_member(pivot, opts), list_member(value, opts)]
+  end
+
+  @doc """
+  Builds `LPOS` for the first matching member.
+
+      Rediscl.Query.Api.lpos("sample:list", "b") ==
+        ["LPOS", "sample:list", "b"]
+  """
+  @spec lpos(binary() | map(), binary() | integer() | map(), keyword()) :: list()
+  def lpos(key, value, opts \\ []) do
+    ["LPOS", list_key(key, opts), list_member(value, opts)]
+  end
+
+  defp list_key(key, _opts) when is_binary(key), do: key
+
+  defp list_key(key, opts) when is_map(key) do
+    if opts[:jsonable] == true and opts[:encode_key] == true do
+      to_jstring(key, Keyword.get(opts, :json_opts, []))
+    else
+      raise ArgumentError, "map list keys require jsonable: true and encode_key: true"
+    end
+  end
+
+  defp list_member(value, _opts) when is_binary(value) or is_integer(value), do: value
+
+  defp list_member(value, opts) when is_map(value) do
+    if opts[:jsonable] == true do
+      to_jstring(value, Keyword.get(opts, :json_opts, []))
+    else
+      raise ArgumentError, "map list members require jsonable: true"
+    end
+  end
+
+  @doc """
   Builds `LPUSH` for insertion at the head. Pass a list even for one item;
   entries follow the key in input order.
 
