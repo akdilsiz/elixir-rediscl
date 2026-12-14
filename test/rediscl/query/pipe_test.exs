@@ -26,6 +26,12 @@ defmodule Rediscl.Query.PipeTest do
     end
   end
 
+  test "begin defaults to an empty pipeline and keeps the last repeated GET" do
+    assert begin() == []
+    assert begin(get: "first") == [["GET", "first"]]
+    assert begin(get: "first", get: "last") == [["GET", "last"]]
+  end
+
   test "ordered builder handles empty and single entries" do
     assert build_ordered([]) == []
     assert build_ordered(get: "only-key") == [["GET", "only-key"]]
