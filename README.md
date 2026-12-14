@@ -81,6 +81,18 @@ def deps do
 end
 ```
 
+## Worker startup benchmarks
+
+On a local Valkey 8.1.1 server, all **32,768 workers** answered `PING` in
+four out of four paced startup runs. The last `PONG` arrived after **24.90 s**
+on average, including 20.47 s of scheduled pauses and sequential checks.
+
+This was the largest pool tested, not a throughput measurement or a
+recommended pool size. Pacing is part of the benchmark, not the client.
+Rediscl still defaults to 15 workers plus 2 overflow workers.
+
+[Method and results](docs/benchmarks.md) · [Benchmark scripts](docs/benchmarks/)
+
 ## Documentation
 [available HexDocs](https://hexdocs.pm/rediscl).
 
