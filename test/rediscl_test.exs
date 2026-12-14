@@ -167,9 +167,152 @@ defmodule RedisclTest do
     run_pool_probe!(child)
   end
 
-  defp run_pool_probe!(child) do
+  test "pool startup validates options and defaults to the ordinary child spec" do
+    child = ~S"""
+    import ExUnit.Assertions
+    alias Rediscl.{Superv, Work}
+
+    conf = [name: {:local, Rediscl}, worker_module: Work, size: 3, max_overflow: 1]
+    ordinary = :poolboy.child_spec(Rediscl, conf, [])
+    expected = Supervisor.init([ordinary], strategy: :one_for_one)
+    assert Superv.init(conf) == expected
+    Application.put_env(:rediscl, :pool_startup, :disabled)
+    assert Superv.init(conf) == expected
+
+    for options <- [
+          nil,
+          :invalid,
+          [],
+          [batch_size: 2],
+          [interval_ms: 7],
+          [batch_size: 0, interval_ms: 7],
+          [batch_size: 1.5, interval_ms: 7],
+          [batch_size: 2, interval_ms: 0],
+          [batch_size: 2, interval_ms: -1],
+          [batch_size: 2, interval_ms: "7"],
+          [batch_size: 2, interval_ms: 4_294_967_296],
+          [batch_size: 2, batch_size: 2],
+          [interval_ms: 7, interval_ms: 7],
+          [batch_size: 2, interval_ms: 7, unknown: true],
+          [batch_size: 2, other: 7]
+        ] do
+      Application.put_env(:rediscl, :pool_startup, options)
+      assert_raise ArgumentError, ~r/:pool_startup/, fn -> Superv.init(conf) end
+    end
+
+    Application.put_env(:rediscl, :pool_startup, interval_ms: 7, batch_size: 2)
+    legacy = Keyword.put(conf, :worker_module, :other_worker)
+    child = :poolboy.child_spec(Rediscl, legacy, [])
+    assert Superv.init(legacy) == Supervisor.init([child], strategy: :one_for_one)
+    """
+
+    run_pool_probe!(child)
+  end
+
+  test "paces only initial batches and starts a fresh sequence on pool restart" do
+    child = ~S"""
+    import ExUnit.Assertions
+    alias Rediscl.{Query, Superv, Work}
+
+    {:ok, _} = Application.ensure_all_started(:poolboy)
+    {:ok, _} = Application.ensure_all_started(:eredis)
+    Code.ensure_loaded!(Work)
+    Code.ensure_loaded!(Process)
+
+    # Count pauses rather than asserting wall-clock latency in a shared CI VM.
+    count_pauses = fn ->
+      ref = :erlang.trace_delivered(:all)
+
+      drain = fn drain, count ->
+        receive do
+          {:trace, _, :call, {Process, :sleep, [7]}} -> drain.(drain, count + 1)
+          {:trace_delivered, :all, ^ref} -> count
+        after
+          5_000 -> flunk("trace barrier timed out")
+        end
+      end
+
+      drain.(drain, 0)
+    end
+
+    config = fn size ->
+      [name: {:local, Rediscl}, worker_module: Work, size: size, max_overflow: 1]
+    end
+
+    checkout = fn ->
+      worker = :poolboy.checkout(Rediscl, false, 5_000)
+      assert is_pid(worker)
+      assert {:ok, "PONG"} = GenServer.call(worker, %{command: :query, params: ["PING"]})
+      worker
+    end
+
+    1 = :erlang.trace_pattern({Process, :sleep, 1}, [{[7], [], []}], [:local])
+    :erlang.trace(:new, true, [:call, {:tracer, self()}])
+
+    try do
+      {:ok, default} = Superv.start_link(config.(3))
+      assert count_pauses.() == 0
+      assert Query.try_command(["PING"]) == {:ok, "PONG"}
+      :ok = Supervisor.stop(default)
+
+      Application.put_env(:rediscl, :pool_startup, interval_ms: 7, batch_size: 2)
+
+      for {size, expected} <- [{1, 0}, {2, 0}, {3, 1}, {4, 1}, {5, 2}] do
+        {:ok, sup} = Superv.start_link(config.(size))
+
+        try do
+          assert count_pauses.() == expected
+          assert Query.try_command(["PING"]) == {:ok, "PONG"}
+
+          # A fifth start would cross a batch boundary if overflow were counted.
+          if size == 4 do
+            workers = for _ <- 1..size, do: checkout.()
+            overflow = checkout.()
+            refute overflow in workers
+            assert count_pauses.() == 0
+            Enum.each([overflow | workers], &:poolboy.checkin(Rediscl, &1))
+            assert {:ready, ^size, 0, 0} = :poolboy.status(Rediscl)
+
+            # Wait for replacement, not merely the old worker's exit.
+            1 = :erlang.trace_pattern({Work, :start_link, 1}, [{:_, [], [{:return_trace}]}], [])
+            [old | _] = workers
+            :ok = GenServer.stop(old, :normal, 5_000)
+
+            assert_receive {:trace, _, :return_from, {Work, :start_link, 1}, {:ok, replacement}},
+                           5_000
+
+            :erlang.trace_pattern({Work, :start_link, 1}, false, [])
+            current = for _ <- 1..size, do: checkout.()
+            assert replacement in current
+            refute old in current
+            Enum.each(current, &:poolboy.checkin(Rediscl, &1))
+            assert {:ready, ^size, 0, 0} = :poolboy.status(Rediscl)
+            assert count_pauses.() == 0
+
+            old_pool = Process.whereis(Rediscl)
+            :ok = Supervisor.terminate_child(sup, Rediscl)
+            {:ok, restarted} = Supervisor.restart_child(sup, Rediscl)
+            refute restarted == old_pool
+            assert count_pauses.() == expected
+            assert Query.try_command(["PING"]) == {:ok, "PONG"}
+          end
+        after
+          Supervisor.stop(sup)
+        end
+      end
+    after
+      :erlang.trace(:new, false, [:call])
+      :erlang.trace_pattern({Work, :start_link, 1}, false, [])
+      :erlang.trace_pattern({Process, :sleep, 1}, false, [:local])
+    end
+    """
+
+    run_pool_probe!(child, [Rediscl, :poolboy, :eredis])
+  end
+
+  defp run_pool_probe!(child, modules \\ [Rediscl, :poolboy]) do
     ebin_args =
-      Enum.flat_map([Rediscl, :poolboy], fn module ->
+      Enum.flat_map(modules, fn module ->
         path = :code.where_is_file(String.to_charlist("#{module}.beam"))
         ["-pa", path |> List.to_string() |> Path.dirname()]
       end)

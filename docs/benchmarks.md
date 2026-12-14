@@ -54,6 +54,33 @@ and failed with `:no_connection`. Sampled peaks include the failed attempts.
 Queue pressure coincided with a loss; it does not establish the cause.
 A zero sample is not proof that the queue stayed empty.
 
+## Optional pacing in the application pool
+
+The benchmark uses its own pacing harness. To pace the application pool,
+set this option before Rediscl starts:
+
+```elixir
+config :rediscl, pool_startup: [batch_size: 16, interval_ms: 10]
+```
+
+Omit `:pool_startup` or set it to `:disabled` to keep the original startup
+path. The option does not change the pool size or overflow limit. The
+15 default workers fit in one batch of 16, so this example adds no delay
+unless the configured base pool is larger.
+
+Startup stays synchronous. A pause occurs before workers 17, 33 and so on,
+never after the last worker. A pool of 33 adds two scheduled pauses (20 ms);
+32,768 adds 20.47 seconds. Allow for this in startup budgets. Overflow and
+individual replacement workers do not pause. Restarting the whole pool
+starts a fresh sequence. Pacing does not verify server readiness, retry
+commands or guarantee that connections will succeed.
+
+Supply both keys exactly once, in either order. `batch_size` must be a
+positive integer and `interval_ms` an integer from 1 to 4,294,967,295.
+Unknown keys, duplicate keys and invalid values fail startup before the
+first pool connection. The measurements above are not benchmarks of this
+application option.
+
 ## Run the paced benchmark
 
 Linux, Bash, bubblewrap with PID/network namespaces, `ss`, `flock`, GNU

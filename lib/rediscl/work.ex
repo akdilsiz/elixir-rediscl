@@ -13,6 +13,22 @@ defmodule Rediscl.Work do
   @connect_timeout Application.compile_env(:rediscl, :connect_timeout, 5_000)
   @command_timeout Application.compile_env(:rediscl, :command_timeout, 5_000)
 
+  # Poolboy serializes starts through its worker supervisor. Stop counting
+  # after the initial fill so overflow and replacement workers never wait.
+  def start_link([{:pool_startup, gate, size, batch_size, interval_ms}]) do
+    started = :atomics.get(gate, 1)
+
+    if started < size do
+      :atomics.put(gate, 1, started + 1)
+
+      if started > 0 and rem(started, batch_size) == 0 do
+        Process.sleep(interval_ms)
+      end
+    end
+
+    start_link([])
+  end
+
   def start_link(_args) do
     GenServer.start_link(__MODULE__, [], [])
   end
