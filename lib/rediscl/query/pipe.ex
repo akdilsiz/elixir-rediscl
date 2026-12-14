@@ -171,8 +171,75 @@ defmodule Rediscl.Query.Pipe do
     Enum.map(pipes, &build_ordered_command/1)
   end
 
+  @expiration_commands [:ttl, :pttl, :persist, :expire, :pexpire, :expireat, :pexpireat]
+  @list_commands [:llen, :lindex, :lpop, :rpop, :ltrim, :linsert, :lpos]
+  @hash_commands [
+    :hset,
+    :hget,
+    :hmget,
+    :hgetall,
+    :hdel,
+    :hexists,
+    :hlen,
+    :hkeys,
+    :hvals,
+    :hincrby,
+    :hincrbyfloat,
+    :hsetnx,
+    :hscan
+  ]
+
   @doc """
   Builds commands in order, preserving duplicates.
+
+  Each option is an independent boolean, defaults to `false` and may appear
+  only once. Invalid options or malformed arguments for an enabled command
+  raise `ArgumentError`. The expiration, list and hash commands below take
+  one binary key per command. Fields, list elements and stored values are
+  raw binaries. Maps are not accepted and no JSON encoding is performed.
+
+  Set `expiration: true` for `ttl: key`, `pttl: key` and `persist: key`, or
+  pass `[key, integer]` to `:expire`, `:pexpire`, `:expireat` and `:pexpireat`.
+  EXPIRE and PEXPIRE use relative durations; EXPIREAT and PEXPIREAT use
+  Unix timestamps. The `p` variants use milliseconds instead of seconds.
+  Non-positive durations and past timestamps can delete the key.
+
+      Rediscl.Query.Pipe.build_ordered(
+        [pttl: "draft", pexpire: ["draft", 1500], pttl: "draft"],
+        expiration: true
+      )
+      # => [["PTTL", "draft"], ["PEXPIRE", "draft", 1500], ["PTTL", "draft"]]
+
+  Set `list_commands: true` for `llen: key`, `lindex: [key, index]`,
+  `ltrim: [key, start, stop]` and `lpos: [key, value]`. Indexes are integers
+  and may be negative. LINSERT takes `[key, position, pivot, value]` with
+  `:before` or `:after`. LPOP and RPOP take `key` or `[key, count]` with a
+  non-negative integer count. Omitting the count builds the single-item form.
+
+      Rediscl.Query.Pipe.build_ordered(
+        [linsert: ["queue", :after, "a", "b"], lpop: "queue", rpop: ["queue", 2]],
+        list_commands: true
+      )
+
+  Set `hash_commands: true` for HGETALL, HLEN, HKEYS and HVALS with `key`,
+  HGET and HEXISTS with `[key, field]`, and HSET and HSETNX with
+  `[key, field, value]`. HMGET takes `[key, fields]` with a non-empty list
+  of binary fields, preserving order and duplicates. HDEL also accepts a
+  single field instead of the list. HINCRBY and HINCRBYFLOAT take
+  `[key, field, increment]` with an integer and a binary, respectively.
+  HSCAN builds one page with `[key, [cursor | options]]` and the same cursor,
+  MATCH and COUNT rules as SSCAN below. No set option is needed.
+
+      Rediscl.Query.Pipe.build_ordered(
+        [
+          hset: ["item", "color", "green"],
+          hmget: ["item", ["color", "size", "color"]],
+          hscan: ["item", ["0", "MATCH", "c*", "COUNT", 10]],
+          expire: ["item", 60]
+        ],
+        hash_commands: true,
+        expiration: true
+      )
 
   Set `cardinality: true` to enable SCARD and ZCARD with binary keys.
   Set `set_reads: true` for `smembers: key` and `sismember: [key, member]`.
@@ -239,6 +306,9 @@ defmodule Rediscl.Query.Pipe do
   @spec build_ordered(keyword(), keyword()) :: [list()]
   def build_ordered(pipes, opts) when is_list(pipes) do
     flags = ordered_flags!(opts)
+    expiration = Map.get(flags, :expiration, false)
+    list_commands = Map.get(flags, :list_commands, false)
+    hash_commands = Map.get(flags, :hash_commands, false)
     cardinality = Map.get(flags, :cardinality, false)
     set_reads = Map.get(flags, :set_reads, false)
     set_writes = Map.get(flags, :set_writes, false)
@@ -275,7 +345,7 @@ defmodule Rediscl.Query.Pipe do
         {name, [key, values]} when set_writes and name in [:sadd, :srem] and is_binary(key) ->
           members = if is_binary(values), do: [values], else: values
 
-          unless valid_set_members?(members) do
+          unless nonempty_binary_list?(members) do
             raise ArgumentError, "sadd and srem require a binary or a non-empty list of binaries"
           end
 
@@ -354,7 +424,16 @@ defmodule Rediscl.Query.Pipe do
           raise ArgumentError, "srandmember requires a binary key or [binary_key, integer_count]"
 
         {name, args} when set_sampling_and_scans and name in [:sscan, :zscan] ->
-          build_set_scan(name, args)
+          build_scan(name, args)
+
+        {name, args} when expiration and name in @expiration_commands ->
+          build_expiration(name, args)
+
+        {name, args} when list_commands and name in @list_commands ->
+          build_list_command(name, args)
+
+        {name, args} when hash_commands and name in @hash_commands ->
+          build_hash_command(name, args)
 
         command ->
           build_ordered_command(command)
@@ -364,9 +443,113 @@ defmodule Rediscl.Query.Pipe do
     end
   end
 
-  defp valid_set_members?([member]) when is_binary(member), do: true
-  defp valid_set_members?([member | rest]) when is_binary(member), do: valid_set_members?(rest)
-  defp valid_set_members?(_), do: false
+  # Keep signed durations and timestamps intact: the server decides when a key expires.
+  defp build_expiration(:ttl, key) when is_binary(key), do: ttl(key)
+  defp build_expiration(:pttl, key) when is_binary(key), do: pttl(key)
+  defp build_expiration(:persist, key) when is_binary(key), do: persist(key)
+
+  defp build_expiration(:expire, [key, seconds]) when is_binary(key) and is_integer(seconds),
+    do: expire(key, seconds)
+
+  defp build_expiration(:pexpire, [key, milliseconds])
+       when is_binary(key) and is_integer(milliseconds),
+       do: pexpire(key, milliseconds)
+
+  defp build_expiration(:expireat, [key, seconds]) when is_binary(key) and is_integer(seconds),
+    do: expire_at(key, seconds)
+
+  defp build_expiration(:pexpireat, [key, milliseconds])
+       when is_binary(key) and is_integer(milliseconds),
+       do: pexpire_at(key, milliseconds)
+
+  defp build_expiration(name, _),
+    do: raise(ArgumentError, "invalid ordered expiration command: #{name}")
+
+  # A pop without a count has a different reply shape from a pop with count 1.
+  defp build_list_command(:llen, key) when is_binary(key), do: llen(key)
+  defp build_list_command(:lpop, key) when is_binary(key), do: lpop(key)
+  defp build_list_command(:rpop, key) when is_binary(key), do: rpop(key)
+
+  defp build_list_command(:lpop, [key, count])
+       when is_binary(key) and is_integer(count) and count >= 0,
+       do: lpop(key, count)
+
+  defp build_list_command(:rpop, [key, count])
+       when is_binary(key) and is_integer(count) and count >= 0,
+       do: rpop(key, count)
+
+  defp build_list_command(:lindex, [key, index]) when is_binary(key) and is_integer(index),
+    do: lindex(key, index)
+
+  defp build_list_command(:ltrim, [key, start, stop])
+       when is_binary(key) and is_integer(start) and is_integer(stop),
+       do: ltrim(key, start, stop)
+
+  defp build_list_command(:linsert, [key, position, pivot, value])
+       when is_binary(key) and position in [:before, :after] and
+              is_binary(pivot) and is_binary(value),
+       do: linsert(key, position, pivot, value)
+
+  defp build_list_command(:lpos, [key, value]) when is_binary(key) and is_binary(value),
+    do: lpos(key, value)
+
+  defp build_list_command(name, _),
+    do: raise(ArgumentError, "invalid ordered list command: #{name}")
+
+  # Validate raw fields and values here: the direct API accepts more types than this DSL.
+  defp build_hash_command(:hgetall, key) when is_binary(key), do: hgetall(key)
+  defp build_hash_command(:hlen, key) when is_binary(key), do: hlen(key)
+  defp build_hash_command(:hkeys, key) when is_binary(key), do: hkeys(key)
+  defp build_hash_command(:hvals, key) when is_binary(key), do: hvals(key)
+
+  defp build_hash_command(:hget, [key, field]) when is_binary(key) and is_binary(field),
+    do: hget(key, field)
+
+  defp build_hash_command(:hexists, [key, field]) when is_binary(key) and is_binary(field),
+    do: hexists(key, field)
+
+  defp build_hash_command(:hset, [key, field, value])
+       when is_binary(key) and is_binary(field) and is_binary(value),
+       do: hset(key, field, value)
+
+  defp build_hash_command(:hsetnx, [key, field, value])
+       when is_binary(key) and is_binary(field) and is_binary(value),
+       do: hsetnx(key, field, value)
+
+  defp build_hash_command(:hdel, [key, field]) when is_binary(key) and is_binary(field),
+    do: hdel(key, field)
+
+  defp build_hash_command(name, [key, fields]) when name in [:hmget, :hdel] and is_binary(key) do
+    unless nonempty_binary_list?(fields) do
+      raise ArgumentError, "#{name} requires a non-empty list of binary fields"
+    end
+
+    case name do
+      :hmget -> hmget(key, fields)
+      :hdel -> hdel(key, fields)
+    end
+  end
+
+  defp build_hash_command(:hincrby, [key, field, increment])
+       when is_binary(key) and is_binary(field) and is_integer(increment),
+       do: hincrby(key, field, increment)
+
+  defp build_hash_command(:hincrbyfloat, [key, field, increment])
+       when is_binary(key) and is_binary(field) and is_binary(increment),
+       do: hincrbyfloat(key, field, increment)
+
+  defp build_hash_command(:hscan, args), do: build_scan(:hscan, args)
+
+  defp build_hash_command(name, _),
+    do: raise(ArgumentError, "invalid ordered hash command: #{name}")
+
+  # Reject improper tails before passing fields or members to the API's Enum functions.
+  defp nonempty_binary_list?([member]) when is_binary(member), do: true
+
+  defp nonempty_binary_list?([member | rest]) when is_binary(member),
+    do: nonempty_binary_list?(rest)
+
+  defp nonempty_binary_list?(_), do: false
 
   defp build_sorted_set_range_removal(:zremrangebyrank, [key, start, stop])
        when is_binary(key) and is_integer(start) and is_integer(stop),
@@ -425,18 +608,23 @@ defmodule Rediscl.Query.Pipe do
   defp build_sorted_set_by_score_lex(_, _),
     do: raise(ArgumentError, "invalid ordered sorted set range command")
 
-  defp build_set_scan(name, [key, [cursor | options] = values]) when is_binary(key) do
+  # Validate one page without normalizing the caller's cursor or option bytes.
+  defp build_scan(name, [key, [cursor | options] = values]) when is_binary(key) do
     unless valid_scan_cursor?(cursor) and valid_scan_options?(options, ["MATCH", "COUNT"]) do
       raise ArgumentError, "invalid scan cursor or options"
     end
 
     case name do
+      :hscan -> hscan(key, values)
       :sscan -> sscan(key, values)
       :zscan -> zscan(key, values)
     end
   end
 
-  defp build_set_scan(_, _),
+  defp build_scan(:hscan, _),
+    do: raise(ArgumentError, "hscan requires [binary_key, [cursor | options]]")
+
+  defp build_scan(_, _),
     do: raise(ArgumentError, "sscan and zscan require [binary_key, [cursor | options]]")
 
   defp valid_scan_cursor?(cursor) when is_integer(cursor), do: cursor >= 0
@@ -466,7 +654,10 @@ defmodule Rediscl.Query.Pipe do
     :set_sampling_and_scans,
     :set_writes,
     :sorted_set_writes,
-    :sorted_set_range_removals
+    :sorted_set_range_removals,
+    :expiration,
+    :list_commands,
+    :hash_commands
   ]
 
   defp ordered_flags!(opts) do
@@ -476,6 +667,9 @@ defmodule Rediscl.Query.Pipe do
       {key, value}, flags
       when key in @ordered_options and is_boolean(value) and not is_map_key(flags, key) ->
         Map.put(flags, key, value)
+
+      {key, _}, _ when key in [:expiration, :list_commands, :hash_commands] ->
+        raise ArgumentError, "expected a unique :#{key} boolean option"
 
       _, _ ->
         cond do
