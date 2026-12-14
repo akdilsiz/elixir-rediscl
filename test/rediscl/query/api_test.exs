@@ -429,6 +429,82 @@ defmodule Rediscl.Query.ApiTest do
     end
   end
 
+  test "builds hash command vectors in Redis argument order" do
+    key = "hash"
+    assert Api.hset(key, "a", "v") == ["HSET", key, "a", "v"]
+    assert Api.hget(key, "a") == ["HGET", key, "a"]
+    assert Api.hmget(key, ["b", "a", "b"]) == ["HMGET", key, "b", "a", "b"]
+    assert Api.hgetall(key) == ["HGETALL", key]
+    assert Api.hdel(key, "a") == ["HDEL", key, "a"]
+    assert Api.hdel(key, ["b", "a"]) == ["HDEL", key, "b", "a"]
+    assert Api.hexists(key, "a") == ["HEXISTS", key, "a"]
+    assert Api.hlen(key) == ["HLEN", key]
+    assert Api.hkeys(key) == ["HKEYS", key]
+    assert Api.hvals(key) == ["HVALS", key]
+    assert Api.hincrby(key, "a", -3) == ["HINCRBY", key, "a", -3]
+    assert Api.hincrbyfloat(key, "a", "-0.25") == ["HINCRBYFLOAT", key, "a", "-0.25"]
+    assert Api.hsetnx(key, "a", "v") == ["HSETNX", key, "a", "v"]
+    assert Api.hscan(key, ["0"]) == ["HSCAN", key, "0"]
+
+    assert Api.hscan(key, ["17", "MATCH", "a:*", "COUNT", "16"]) ==
+             ["HSCAN", key, "17", "MATCH", "a:*", "COUNT", "16"]
+  end
+
+  test "encodes hash maps without changing binary arguments" do
+    key = %{"id" => "hash"}
+    field = %{"field" => 1}
+    value = %{"value" => 2}
+    raw = <<"raw", 0, 255>>
+    opts = [jsonable: true, encode_key: true]
+    encoded_key = Jason.encode!(key)
+    encoded_field = Jason.encode!(field)
+
+    assert Api.hset(key, field, value, opts) ==
+             ["HSET", encoded_key, encoded_field, Jason.encode!(value)]
+
+    assert Api.hmget(key, [field, raw, field], opts) ==
+             ["HMGET", encoded_key, encoded_field, raw, encoded_field]
+
+    assert Api.hdel(key, [raw, field], opts) == ["HDEL", encoded_key, raw, encoded_field]
+    assert Api.hsetnx(raw, field, raw, jsonable: true) == ["HSETNX", raw, encoded_field, raw]
+    assert Api.hset(raw, raw, raw, opts) == ["HSET", raw, raw, raw]
+  end
+
+  test "requires both JSON flags for map hash keys" do
+    for opts <- [[], [jsonable: true], [encode_key: true]] do
+      assert_raise ArgumentError, "map hash keys require jsonable: true and encode_key: true", fn ->
+        Api.hlen(%{"id" => "hash"}, opts)
+      end
+    end
+  end
+
+  test "requires jsonable for map hash fields and values" do
+    message = "map hash fields and values require jsonable: true"
+
+    for opts <- [[], [encode_key: true]] do
+      assert_raise ArgumentError, message, fn ->
+        Api.hget("hash", %{"field" => 1}, opts)
+      end
+
+      assert_raise ArgumentError, message, fn ->
+        Api.hset("hash", "field", %{"value" => 1}, opts)
+      end
+    end
+  end
+
+  test "rejects non-binary and non-integer arguments after the HSCAN cursor" do
+    for invalid <- [:invalid, 1.5, %{}] do
+      assert_raise ArgumentError, "HSCAN arguments must be binaries or integers", fn ->
+        Api.hscan("hash", ["0", "MATCH", "*", "COUNT", invalid])
+      end
+    end
+  end
+
+  test "rejects empty field lists for HMGET and HDEL" do
+    assert_raise FunctionClauseError, fn -> Api.hmget("hash", []) end
+    assert_raise FunctionClauseError, fn -> Api.hdel("hash", []) end
+  end
+
   test "sadd/2" do
     assert ["SADD", "key:1", "1", "2"] == Api.sadd("key:1", ["1", "2"])
   end

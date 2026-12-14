@@ -921,6 +921,186 @@ defmodule Rediscl.Query do
     do: query(Api.lrem(key, count, value, opts), opts)
 
   @doc """
+  Sets one field. Returns `{:ok, "1"}` for a new field or `{:ok, "0"}` when
+  replacing a value by default. Hash commands preserve binary inputs. Map
+  fields and values require `jsonable: true`; map keys also require
+  `encode_key: true`. Use consistent `:json_opts` for encoded keys and fields.
+
+  ## Examples
+
+  Given an absent field:
+
+      Rediscl.Query.hset("sample:hash", "color", "blue")
+      # => {:ok, "1"}
+  """
+  def hset(key, field, value, opts \\ []),
+    do: query(Api.hset(key, field, value, opts), opts)
+
+  @doc """
+  Returns the field value as a binary by default, or `{:error, :undefined}` if
+  the key or field is missing.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hget("sample:hash", "color")
+      # => {:ok, "blue"}
+  """
+  def hget(key, field, opts \\ []), do: query(Api.hget(key, field, opts), opts)
+
+  @doc """
+  Reads a nonempty list of fields in request order, including duplicates.
+  Values are binaries by default. Missing fields retain their `:undefined`
+  slots, even when the entire key is missing.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hmget("sample:hash", ["color", "size", "color"])
+      # => {:ok, ["blue", :undefined, "blue"]}
+  """
+  def hmget(key, fields, opts \\ []), do: query(Api.hmget(key, fields, opts), opts)
+
+  @doc """
+  Returns a flat list of alternating fields and values, not a map. Pair order
+  is unspecified. A missing key returns `{:ok, []}`.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hgetall("sample:hash")
+      # => {:ok, ["color", "blue"]}
+  """
+  def hgetall(key, opts \\ []), do: query(Api.hgetall(key, opts), opts)
+
+  @doc """
+  Deletes a field or a nonempty list of fields. Returns the number removed as
+  a binary by default. Missing fields do not count.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hdel("sample:hash", ["color", "size"])
+      # => {:ok, "1"}
+  """
+  def hdel(key, field_or_fields, opts \\ []),
+    do: query(Api.hdel(key, field_or_fields, opts), opts)
+
+  @doc """
+  Returns `{:ok, "1"}` if the field exists or `{:ok, "0"}` if the key or field
+  is missing by default.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hexists("sample:hash", "size")
+      # => {:ok, "0"}
+  """
+  def hexists(key, field, opts \\ []),
+    do: query(Api.hexists(key, field, opts), opts)
+
+  @doc """
+  Returns the field count as a binary by default, or `{:ok, "0"}` for a
+  missing key.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hlen("sample:hash")
+      # => {:ok, "1"}
+  """
+  def hlen(key, opts \\ []), do: query(Api.hlen(key, opts), opts)
+
+  @doc """
+  Returns field names in unspecified order. A missing key returns `{:ok, []}`.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hkeys("sample:hash")
+      # => {:ok, ["color"]}
+  """
+  def hkeys(key, opts \\ []), do: query(Api.hkeys(key, opts), opts)
+
+  @doc """
+  Returns values in unspecified order, retaining duplicates. A missing key
+  returns `{:ok, []}`.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hvals("sample:hash")
+      # => {:ok, ["blue"]}
+  """
+  def hvals(key, opts \\ []), do: query(Api.hvals(key, opts), opts)
+
+  @doc """
+  Adds an integer to a field and returns the new value as a binary by default.
+  A missing field starts at zero.
+
+  ## Examples
+
+  Given a score of 5:
+
+      Rediscl.Query.hincrby("sample:hash", "score", -2)
+      # => {:ok, "3"}
+  """
+  def hincrby(key, field, increment, opts \\ []),
+    do: query(Api.hincrby(key, field, increment, opts), opts)
+
+  @doc """
+  Adds a decimal supplied as a binary to a field and returns the new value as
+  a binary by default. A missing field starts at zero.
+
+  ## Examples
+
+  Given a score of 5:
+
+      Rediscl.Query.hincrbyfloat("sample:hash", "score", "0.25")
+      # => {:ok, "5.25"}
+  """
+  def hincrbyfloat(key, field, increment, opts \\ []),
+    do: query(Api.hincrbyfloat(key, field, increment, opts), opts)
+
+  @doc """
+  Sets a field only if absent. By default, returns `{:ok, "1"}` if created or
+  `{:ok, "0"}` if the existing value was left unchanged.
+
+  ## Examples
+
+  Given a hash with only `color` set to `blue`:
+
+      Rediscl.Query.hsetnx("sample:hash", "color", "green")
+      # => {:ok, "0"}
+  """
+  def hsetnx(key, field, value, opts \\ []),
+    do: query(Api.hsetnx(key, field, value, opts), opts)
+
+  @doc """
+  Fetches one page as a binary cursor and a flat list of alternating fields
+  and values by default. Start with `"0"` and reuse the returned cursor until
+  it is `"0"`, even if an intermediate page is empty. `COUNT` is a hint, not a
+  page size.
+
+  ## Examples
+
+  Given only `color` set to `blue` and a scan that finishes in one page:
+
+      Rediscl.Query.hscan("sample:hash", ["0", "COUNT", 10])
+      # => {:ok, ["0", ["color", "blue"]]}
+  """
+  def hscan(key, cursor_and_args, opts \\ []),
+    do: query(Api.hscan(key, cursor_and_args, opts), opts)
+
+  @doc """
   Adds members to a set and returns the number of newly added members.
 
   SADD requires both `jsonable: true` and `encode_key: true` to encode a map

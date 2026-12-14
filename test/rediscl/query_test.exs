@@ -2240,6 +2240,124 @@ defmodule Rediscl.QueryTest do
     assert {:ok, ["value2", "value1"]} = lrange
   end
 
+  test "reads updated hash values and preserves HMGET order, duplicates, and missing slots" do
+    owned = key("hash-read")
+    control = key("hash-read-control")
+    assert {:ok, "1"} = Query.hset(control, "a", "control")
+    assert {:ok, "1"} = Query.hset(owned, "a", "old")
+    assert {:ok, "0"} = Query.hset(owned, "a", "new")
+    assert {:ok, "1"} = Query.hset(owned, "b", "other")
+
+    assert {:ok, "new"} = Query.hget(owned, "a")
+
+    assert {:ok, ["other", :undefined, "new", "other"]} =
+             Query.hmget(owned, ["b", "absent", "a", "b"])
+
+    assert {:ok, "1"} = Query.hexists(owned, "a")
+    assert {:ok, "0"} = Query.hexists(owned, "absent")
+    assert {:ok, "2"} = Query.hlen(owned)
+    assert {:ok, "2"} = Query.command("HLEN", owned)
+
+    assert {:ok, pairs} = Query.hgetall(owned)
+    assert Enum.sort(Enum.chunk_every(pairs, 2)) == [["a", "new"], ["b", "other"]]
+    assert {:ok, fields} = Query.hkeys(owned)
+    assert Enum.sort(fields) == ["a", "b"]
+    assert {:ok, values} = Query.hvals(owned)
+    assert Enum.sort(values) == ["new", "other"]
+    assert {:ok, ["a", "control"]} = Query.command("HGETALL", control)
+  end
+
+  test "sets a field only once and deletes single or multiple fields from the selected hash" do
+    owned = key("hash-delete")
+    control = key("hash-delete-control")
+    assert {:ok, "1"} = Query.hset(control, "b", "control")
+    assert {:ok, "1"} = Query.hsetnx(owned, "a", "original")
+    assert {:ok, "0"} = Query.hsetnx(owned, "a", "replacement")
+    assert {:ok, "original"} = Query.hget(owned, "a")
+    assert {:ok, "1"} = Query.hset(owned, "b", "second")
+    assert {:ok, "1"} = Query.hset(owned, "c", "keep")
+
+    assert {:ok, "1"} = Query.hdel(owned, "a")
+    assert {:error, :undefined} = Query.hget(owned, "a")
+    assert {:ok, "1"} = Query.hdel(owned, ["b", "absent", "b"])
+    assert {:ok, "0"} = Query.hdel(owned, ["a", "b"])
+    assert {:ok, ["c", "keep"]} = Query.command("HGETALL", owned)
+    assert {:ok, ["b", "control"]} = Query.command("HGETALL", control)
+  end
+
+  test "increments integer and decimal fields without changing other fields" do
+    owned = key("hash-increment")
+    assert {:ok, "1"} = Query.hset(owned, "keep", "v")
+
+    assert {:ok, "10"} = Query.hincrby(owned, "integer", 10)
+    assert {:ok, "7"} = Query.hincrby(owned, "integer", -3)
+    assert {:ok, "1.25"} = Query.hincrbyfloat(owned, "decimal", "1.25")
+    assert {:ok, "0.75"} = Query.hincrbyfloat(owned, "decimal", "-0.5")
+
+    assert {:ok, pairs} = Query.command("HGETALL", owned)
+
+    assert Enum.sort(Enum.chunk_every(pairs, 2)) ==
+             [["decimal", "0.75"], ["integer", "7"], ["keep", "v"]]
+  end
+
+  test "returns flat hash scan pages and follows the cursor to completion" do
+    owned = key("hash-scan")
+    assert {:ok, "1"} = Query.hset(owned, "scan:a", "one")
+    assert {:ok, "1"} = Query.hset(owned, "scan:b", "two")
+    assert {:ok, "1"} = Query.hset(owned, "skip:c", "three")
+
+    result =
+      Enum.reduce_while(1..32, {"0", []}, fn _, {cursor, seen} ->
+        assert {:ok, [next, flat]} =
+                 Query.hscan(owned, [cursor, "MATCH", "scan:*", "COUNT", "16"])
+
+        assert is_binary(next)
+        assert is_list(flat)
+        assert rem(length(flat), 2) == 0
+
+        pairs = Enum.chunk_every(flat, 2) ++ seen
+        if next == "0", do: {:halt, {:done, pairs}}, else: {:cont, {next, pairs}}
+      end)
+
+    assert {:done, pairs} = result
+    assert Enum.sort(Enum.uniq(pairs)) == [["scan:a", "one"], ["scan:b", "two"]]
+  end
+
+  test "distinguishes a missing hash field from empty collection replies" do
+    owned = key("hash-missing")
+    assert {:error, :undefined} = Query.hget(owned, "a")
+    assert {:ok, [:undefined, :undefined]} = Query.hmget(owned, ["a", "a"])
+    assert {:ok, []} = Query.hgetall(owned)
+    assert {:ok, []} = Query.hkeys(owned)
+    assert {:ok, []} = Query.hvals(owned)
+    assert {:ok, "0"} = Query.hexists(owned, "a")
+    assert {:ok, "0"} = Query.hlen(owned)
+    assert {:ok, "0"} = Query.hdel(owned, "a")
+    assert {:ok, ["0", []]} = Query.hscan(owned, ["0"])
+    assert {:ok, "0"} = Query.command("HLEN", owned)
+  end
+
+  test "stores JSON hash arguments at their encoded bytes and preserves raw binary bytes" do
+    owned = key(%{"id" => "hash-json"})
+    physical = Jason.encode!(owned)
+    raw_key = key(<<"hash-raw", 0, 255>>)
+    field = %{"field" => 1}
+    value = %{"value" => 2}
+    field_bytes = Jason.encode!(field)
+    value_bytes = Jason.encode!(value)
+    raw_field = <<"field", 0, 255>>
+    raw_value = <<"value", 255, 0>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert {:ok, "1"} = Query.hset(owned, field, value, opts)
+    assert {:ok, [^field_bytes, ^value_bytes]} = Query.command("HGETALL", physical)
+    assert {:ok, ^value_bytes} = Query.hget(owned, field, opts)
+
+    assert {:ok, "1"} = Query.hset(raw_key, raw_field, raw_value, opts)
+    assert {:ok, [^raw_field, ^raw_value]} = Query.command("HGETALL", raw_key)
+    assert {:ok, ^raw_value} = Query.hget(raw_key, raw_field, opts)
+  end
+
   test "sadd/2 with given key and value" do
     assert {:ok, "1"} == Query.sadd(key("key:1"), ["value1"])
   end
