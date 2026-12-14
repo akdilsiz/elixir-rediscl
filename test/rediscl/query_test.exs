@@ -1175,6 +1175,67 @@ defmodule Rediscl.QueryTest do
     {:error, :undefined} = Query.get(key("undefinedkey:1"))
   end
 
+  test "get and get! distinguish a missing key from JSON null" do
+    missing = key("get-contract:missing")
+    owned = key("get-contract:json-null")
+    assert {:ok, "OK"} = Query.set(owned, "null")
+
+    assert {:error, :undefined} = Query.get(missing)
+    assert {:error, :undefined} = Query.get(missing, json_response: true)
+
+    error =
+      assert_raise InvalidResponseError, fn ->
+        Query.get!(missing, json_response: true)
+      end
+
+    assert error.status == :error
+    assert error.message == :undefined
+
+    assert {:ok, nil} = Query.get(owned, json_response: true)
+    assert is_nil(Query.get!(owned, json_response: true))
+  end
+
+  test "get and get! return an empty binary as a successful value" do
+    owned = key("get-contract:empty")
+    assert {:ok, "OK"} = Query.set(owned, "")
+
+    assert {:ok, ""} = Query.get(owned)
+    assert Query.get!(owned) == ""
+  end
+
+  test "get and get! return malformed JSON unchanged unless decoding is requested" do
+    owned = key("get-contract:malformed-json")
+    raw = "{"
+    assert {:ok, "OK"} = Query.set(owned, raw)
+
+    assert {:ok, ^raw} = Query.get(owned)
+    assert Query.get!(owned) == raw
+
+    assert_raise Jason.DecodeError, fn ->
+      Query.get(owned, json_response: true)
+    end
+
+    assert_raise Jason.DecodeError, fn ->
+      Query.get!(owned, json_response: true)
+    end
+  end
+
+  test "get and get! preserve the WRONGTYPE reason when reading a set" do
+    owned = key("get-contract:wrong-type")
+    assert {:ok, "1"} = Query.sadd(owned, "member")
+
+    assert {:error, reason} = Query.get(owned)
+    assert "WRONGTYPE " <> _ = reason
+
+    error =
+      assert_raise InvalidResponseError, fn ->
+        Query.get!(owned)
+      end
+
+    assert error.status == :error
+    assert error.message == reason
+  end
+
   test "get_range/3 with given key, start and stop " do
     {:ok, "OK"} = Query.set(key("get_range"), "Hello World")
 

@@ -110,6 +110,14 @@ defmodule Rediscl.Query do
   `encode_key: false`. Binary keys pass through unchanged.
   `:json_response` controls reply decoding, not key encoding.
 
+  Returns `{:ok, value}` on success or `{:error, reason}` for an error reply.
+  A missing key returns `{:error, :undefined}`. `WRONGTYPE` errors retain
+  their original message. An empty binary returns `{:ok, ""}` by default.
+
+  With `json_response: true`, the JSON library selected at compile time
+  (Jason by default) decodes the reply using `decode!`. JSON `null` returns
+  `{:ok, nil}`, and invalid JSON raises the decoder's original exception.
+
   ## Examples
 
   Suppose SET stores the raw binary `"blue"`. GET returns it by default:
@@ -122,7 +130,26 @@ defmodule Rediscl.Query do
   def get(key, opts \\ []), do: query(Api.get(key, opts), opts)
 
   @doc """
-    Force et a key redis client
+  Gets the value stored at a key, returning the value directly on success.
+
+  Accepts the same options as `get/2`. For `{:error, reason}` replies,
+  raises `Rediscl.Error.InvalidResponseError` with `status: :error` and
+  `message: reason`. The message can be an atom such as `:undefined` for
+  a missing key or the original `WRONGTYPE` error string.
+
+  An empty raw reply returns `""`. With `json_response: true`, JSON `null`
+  returns `nil` and JSON decoding exceptions propagate unchanged.
+
+  ## Examples
+
+      Rediscl.Query.set("color", "blue") # => {:ok, "OK"}
+      Rediscl.Query.get("color")         # => {:ok, "blue"}
+      Rediscl.Query.get!("color")        # => "blue"
+
+  If the key is missing:
+
+      Rediscl.Query.get("missing")  # => {:error, :undefined}
+      Rediscl.Query.get!("missing") # raises Rediscl.Error.InvalidResponseError
   """
   def get!(key, opts \\ []), do: query!(Api.get(key, opts), opts)
 
@@ -1056,7 +1083,7 @@ defmodule Rediscl.Query do
     do: parse_response(Work.query(command, Keyword.get(opts, :deadline)), opts)
 
   @doc false
-  @spec query!(List.t(), Keyword.t()) :: {:ok, any}
+  @spec query!(List.t(), Keyword.t()) :: any()
   defp query!(command, opts \\ []) when is_list(command) do
     case query(command, opts) do
       {:ok, response} ->
