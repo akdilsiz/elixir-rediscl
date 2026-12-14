@@ -247,7 +247,26 @@ defmodule Rediscl.Query do
   """
   def incr(key, opts \\ []), do: query(Api.incr(key, opts), opts)
 
-  @doc ""
+  @doc """
+  Adds `value` to the number at `key` using `INCRBYFLOAT`. A missing key
+  starts at zero. Pass the decimal increment as a binary. It can be negative
+  or zero. By default, the reply contains the new value as a binary.
+
+  An invalid increment, an invalid stored number or a `WRONGTYPE` error
+  leaves the stored data unchanged.
+
+  Use `jsonable: true` and `encode_key: true` together to encode a map key.
+  Binary keys pass through unchanged.
+
+  ## Examples
+
+  Starting with a missing key:
+
+      Rediscl.Query.incr_by_float("balance", "1.5")   # => {:ok, "1.5"}
+      Rediscl.Query.incr_by_float("balance", "-0.25") # => {:ok, "1.25"}
+      Rediscl.Query.incr_by_float("balance", "0")     # => {:ok, "1.25"}
+      Rediscl.Query.get("balance")                   # => {:ok, "1.25"}
+  """
   def incr_by_float(key, value, opts \\ []),
     do: query(Api.incr_by_float(key, value, opts), opts)
 
