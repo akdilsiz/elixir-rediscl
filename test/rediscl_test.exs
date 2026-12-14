@@ -88,6 +88,86 @@ defmodule RedisclTest do
     assert_receive {:worker_call, ^base, :query, ["PING"]}, 0
     """
 
+    run_pool_probe!(child)
+  end
+
+  test "returns the same worker after command and pipeline errors and timeouts" do
+    child = ~S"""
+    import ExUnit.Assertions
+    alias Rediscl.Query
+
+    defmodule RecoveryProbe do
+      use GenServer
+
+      def start_link([observer]), do: GenServer.start_link(__MODULE__, observer)
+
+      @impl true
+      def init(observer), do: {:ok, observer}
+
+      @impl true
+      def handle_call(%{command: command, params: params}, _from, observer) do
+        # Withhold the reply without blocking the worker or killing the caller.
+        result =
+          case {command, params} do
+            {:query, ["ERROR"]} -> {:reply, {:error, "ERR deliberate"}, observer}
+            {:query_pipe, [["ERROR"]]} -> {:reply, [{:error, "ERR deliberate"}], observer}
+            {:query, ["HOLD"]} -> {:noreply, observer}
+            {:query_pipe, [["HOLD"]]} -> {:noreply, observer}
+            {:query, ["PING"]} -> {:reply, {:ok, "PONG"}, observer}
+          end
+
+        send(observer, {:dispatch, command, params, self()})
+        result
+      end
+    end
+
+    {:ok, _pool} =
+      :poolboy.start_link(
+        [name: {:local, Rediscl}, worker_module: RecoveryProbe, size: 1, max_overflow: 0],
+        [self()]
+      )
+
+    worker = :poolboy.checkout(Rediscl, false, 1_000)
+    assert is_pid(worker)
+    :poolboy.checkin(Rediscl, worker)
+
+    timeout_opts = fn -> [deadline: System.monotonic_time(:millisecond) + 500] end
+
+    assert_recovered = fn command, params ->
+      assert_receive {:dispatch, ^command, ^params, ^worker}, 1_000
+      assert Process.alive?(worker)
+
+      checked_out = :poolboy.checkout(Rediscl, false, 1_000)
+      assert is_pid(checked_out)
+
+      try do
+        assert checked_out == worker
+      after
+        :poolboy.checkin(Rediscl, checked_out)
+      end
+
+      assert Query.try_command(["PING"]) == {:ok, "PONG"}
+      assert_receive {:dispatch, :query, ["PING"], ^worker}, 1_000
+      refute_received {:dispatch, _, _, _}
+    end
+
+    assert Query.try_command(["ERROR"]) == {:error, "deliberate"}
+    assert_recovered.(:query, ["ERROR"])
+
+    assert Query.try_pipe_results([["ERROR"]]) == {:ok, [{:error, "ERR deliberate"}]}
+    assert_recovered.(:query_pipe, [["ERROR"]])
+
+    assert {:timeout, _} = catch_exit(Query.try_command(["HOLD"], timeout_opts.()))
+    assert_recovered.(:query, ["HOLD"])
+
+    assert {:timeout, _} = catch_exit(Query.try_pipe_results([["HOLD"]], timeout_opts.()))
+    assert_recovered.(:query_pipe, [["HOLD"]])
+    """
+
+    run_pool_probe!(child)
+  end
+
+  defp run_pool_probe!(child) do
     ebin_args =
       Enum.flat_map([Rediscl, :poolboy], fn module ->
         path = :code.where_is_file(String.to_charlist("#{module}.beam"))
