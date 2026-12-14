@@ -22,6 +22,9 @@ defmodule Rediscl.Query.ApiTest do
       assert apply(Api, name, [raw | args]) == [command, raw | args]
       assert apply(Api, name, [raw | args] ++ [[jsonable: true]]) == [command, raw | args]
 
+      assert apply(Api, name, [map | args]) == [command, map | args]
+      assert apply(Api, name, [map | args] ++ [[encode_key: true]]) == [command, map | args]
+
       assert apply(Api, name, [map | args] ++ [[jsonable: true]]) ==
                [command, compact | args]
 
