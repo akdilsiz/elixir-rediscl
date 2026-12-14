@@ -455,12 +455,52 @@ defmodule Rediscl.Query do
     do: query(Api.pset_ex(key, milisecond, value, opts), opts)
 
   @doc """
-    Multiple set a keys and values redis clients
+  Sets multiple keys with one `MSET` command on a standalone server.
+  Rediscl does not route the command across a cluster.
+
+  Pass a flat list of alternating keys and values: `[key1, value1, key2, value2]`.
+  The command overwrites existing values and creates missing keys. The default
+  reply is `{:ok, "OK"}`.
+
+  With `jsonable: true`, map keys and values are JSON-encoded without requiring
+  `encode_key`. Binary keys and values pass through unchanged.
+
+  ## Examples
+
+  Assuming `"color"` contains `"red"` and `"fruit"` does not exist:
+
+      Rediscl.Query.mset(["color", "blue", "fruit", "apple"]) # => {:ok, "OK"}
+      Rediscl.Query.get("color") # => {:ok, "blue"}
+      Rediscl.Query.get("fruit") # => {:ok, "apple"}
   """
   def mset(keys_and_values, opts \\ []) when is_list(keys_and_values),
     do: query(Api.mset(keys_and_values, opts), opts)
 
-  @doc ""
+  @doc """
+  Sets multiple keys with one `MSETNX` command on a standalone server.
+  Rediscl does not route the command across a cluster.
+
+  Pass a flat list of alternating keys and values: `[key1, value1, key2, value2]`.
+  If all keys are missing, the command sets every key and returns `{:ok, "1"}`
+  by default. If any key exists, it writes nothing and returns `{:ok, "0"}`.
+
+  With `jsonable: true`, map keys and values are JSON-encoded without requiring
+  `encode_key`. Binary keys and values pass through unchanged.
+
+  ## Examples
+
+  Assuming all three keys are initially missing:
+
+      Rediscl.Query.mset_nx(["city", "Paris", "country", "France"]) # => {:ok, "1"}
+      Rediscl.Query.get("city")    # => {:ok, "Paris"}
+      Rediscl.Query.get("country") # => {:ok, "France"}
+
+  Since `"city"` now exists, the next call neither changes it nor creates `"currency"`:
+
+      Rediscl.Query.mset_nx(["city", "Rome", "currency", "EUR"]) # => {:ok, "0"}
+      Rediscl.Query.get("city")     # => {:ok, "Paris"}
+      Rediscl.Query.get("currency") # => {:error, :undefined}
+  """
   def mset_nx(keys_and_values, opts \\ []) when is_list(keys_and_values),
     do: query(Api.mset_nx(keys_and_values, opts), opts)
 
