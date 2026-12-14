@@ -376,11 +376,41 @@ defmodule Rediscl.Query do
   """
   def set(key, value, opts \\ []), do: query(Api.set(key, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Sets the value and expiration of a key in one `SETEX` command.
+
+  The expiration must be a positive integer in seconds. The command replaces
+  both the existing value and its expiration. An invalid expiration leaves
+  the previous value unchanged.
+
+  Use `jsonable: true` and `encode_key: true` together to encode a map key.
+  Map values need only `jsonable: true`. Binary keys and values are preserved.
+
+  ## Examples
+
+      Rediscl.Query.set_ex("session", 60, "active") # => {:ok, "OK"}
+  """
   def set_ex(key, second, value, opts \\ []),
     do: query(Api.set_ex(key, second, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Uses `SETNX` to set a value only if the key does not exist.
+
+  By default, a successful write returns `{:ok, "1"}` and creates a key
+  without an expiration. If the key already exists, the command returns
+  `{:ok, "0"}` and leaves both its value and expiration unchanged.
+
+  Use `jsonable: true` and `encode_key: true` together to encode a map key.
+  Map values need only `jsonable: true`. Binary keys and values are preserved.
+
+  ## Examples
+
+  Starting with a missing key:
+
+      Rediscl.Query.set_nx("status", "pending") # => {:ok, "1"}
+      Rediscl.Query.set_nx("status", "ready")   # => {:ok, "0"}
+      Rediscl.Query.get("status")               # => {:ok, "pending"}
+  """
   def set_nx(key, value, opts \\ []),
     do: query(Api.set_nx(key, value, opts), opts)
 
@@ -407,7 +437,20 @@ defmodule Rediscl.Query do
   def set_range(key, offset, value, opts \\ []),
     do: query(Api.set_range(key, offset, value, opts), opts)
 
-  @doc ""
+  @doc """
+  Sets the value and expiration of a key in one `PSETEX` command.
+
+  The expiration must be a positive integer in milliseconds. The command
+  replaces both the existing value and its expiration. An invalid expiration
+  leaves the previous value unchanged.
+
+  Use `jsonable: true` and `encode_key: true` together to encode a map key.
+  Map values need only `jsonable: true`. Binary keys and values are preserved.
+
+  ## Examples
+
+      Rediscl.Query.pset_ex("cache", 1500, "data") # => {:ok, "OK"}
+  """
   def pset_ex(key, milisecond, value, opts \\ []),
     do: query(Api.pset_ex(key, milisecond, value, opts), opts)
 

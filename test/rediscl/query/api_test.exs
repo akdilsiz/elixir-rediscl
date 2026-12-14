@@ -18,6 +18,33 @@ defmodule Rediscl.Query.ApiTest do
            ] == Api.command("EXPIRE", [%{key: 1}, 16_000], [{:jsonable, true}])
   end
 
+  test "builds SETEX, PSETEX, and SETNX command vectors" do
+    assert Api.set_ex("key", 60, "value", []) == ["SETEX", "key", 60, "value"]
+    assert Api.pset_ex("key", 120_000, "value", []) == ["PSETEX", "key", 120_000, "value"]
+    assert Api.set_nx("key", "value", []) == ["SETNX", "key", "value"]
+  end
+
+  test "encodes map values with jsonable and map keys only when both options are enabled" do
+    key = %{"id" => "synthetic"}
+    value = %{"payload" => "value"}
+    json_key = Jason.encode!(key)
+    json_value = Jason.encode!(value)
+
+    for {opts, expected_key, expected_value} <- [
+          {[], key, value},
+          {[encode_key: true], key, value},
+          {[jsonable: true], key, json_value},
+          {[jsonable: true, encode_key: true], json_key, json_value}
+        ] do
+      assert Api.set_ex(key, 60, value, opts) == ["SETEX", expected_key, 60, expected_value]
+
+      assert Api.pset_ex(key, 120_000, value, opts) ==
+               ["PSETEX", expected_key, 120_000, expected_value]
+
+      assert Api.set_nx(key, value, opts) == ["SETNX", expected_key, expected_value]
+    end
+  end
+
   test "set/2" do
     assert ["SET", "key:1", "1"] == Api.set("key:1", "1")
   end
