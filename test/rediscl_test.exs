@@ -167,6 +167,92 @@ defmodule RedisclTest do
     run_pool_probe!(child)
   end
 
+  test "pool startup validates options only for Work and preserves the default child" do
+    conf = [worker_module: Work, size: 3, max_overflow: 1]
+    other_conf = Keyword.put(conf, :worker_module, __MODULE__)
+    duplicate = [batch_size: 2, interval_ms: 1, batch_size: 3]
+
+    for {config, setting} <- [
+          {conf, :error},
+          {conf, {:ok, :disabled}},
+          {other_conf, {:ok, duplicate}}
+        ] do
+      spec = :poolboy.child_spec(Rediscl, config, [])
+      {:ok, {_, [expected]}} = Supervisor.init([spec], strategy: :one_for_one)
+      assert {:ok, {_, [^expected | _]}} = init_with_pool_startup(config, setting)
+    end
+
+    for invalid <- [
+          :invalid,
+          [batch_size: 2],
+          [interval_ms: 1],
+          [batch_size: 0, interval_ms: 1],
+          [batch_size: 2, interval_ms: -1],
+          [batch_size: 2, interval_ms: 1.5],
+          duplicate,
+          [batch_size: 2, interval_ms: 1, interval_ms: 2]
+        ] do
+      assert_raise ArgumentError, ~r/:pool_startup/, fn ->
+        init_with_pool_startup(conf, {:ok, invalid})
+      end
+    end
+  end
+
+  test "the paced child serves three base workers and one overflow worker" do
+    conf = [worker_module: Work, size: 3, max_overflow: 1]
+    opts = [batch_size: 2, interval_ms: 1]
+    start = {Superv, :start_paced_pool, [conf, 3, 2, 1]}
+    spec = {Rediscl, start, :permanent, 5_000, :worker, [:poolboy]}
+    {:ok, {_, [expected]}} = Supervisor.init([spec], strategy: :one_for_one)
+    {:ok, {_, [child | _]}} = init_with_pool_startup(conf, {:ok, opts})
+    assert child == expected
+    assert {:ok, {_, [^child | _]}} = init_with_pool_startup(conf, {:ok, Enum.reverse(opts)})
+
+    global_pool = Process.whereis(Rediscl)
+    {:ok, sup} = Supervisor.start_link([child], strategy: :one_for_one)
+
+    try do
+      assert [{Rediscl, pool, :worker, _}] = Supervisor.which_children(sup)
+      assert Process.whereis(Rediscl) == global_pool
+      assert :poolboy.status(pool) == {:ready, 3, 0, 0}
+
+      workers = for _ <- 1..4, do: :poolboy.checkout(pool, false)
+      assert length(Enum.uniq(workers)) == 4
+
+      for pid <- workers do
+        assert is_pid(pid) and Process.alive?(pid)
+        assert GenServer.call(pid, %{command: :query, params: ["PING"]}) == {:ok, "PONG"}
+      end
+
+      assert :poolboy.checkout(pool, false) == :full
+      Enum.each(workers, &:poolboy.checkin(pool, &1))
+      assert :poolboy.status(pool) == {:ready, 3, 0, 0}
+    after
+      Supervisor.stop(sup)
+    end
+
+    assert Process.whereis(Rediscl) == global_pool
+  end
+
+  # Restore the setting before starting any workers, including on invalid input.
+  defp init_with_pool_startup(conf, setting) do
+    previous = Application.fetch_env(:rediscl, :pool_startup)
+
+    try do
+      case setting do
+        :error -> Application.delete_env(:rediscl, :pool_startup)
+        {:ok, value} -> Application.put_env(:rediscl, :pool_startup, value)
+      end
+
+      Superv.init(conf)
+    after
+      case previous do
+        :error -> Application.delete_env(:rediscl, :pool_startup)
+        {:ok, value} -> Application.put_env(:rediscl, :pool_startup, value)
+      end
+    end
+  end
+
   test "pool startup validates options and defaults to the ordinary child spec" do
     child = ~S"""
     import ExUnit.Assertions
