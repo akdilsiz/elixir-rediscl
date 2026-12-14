@@ -2348,6 +2348,80 @@ defmodule Rediscl.QueryTest do
              ])
   end
 
+  test "standalone SISMEMBER reports exact membership for distinct sets and a missing key" do
+    left = key("sismember:left")
+    right = key("sismember:right")
+    missing = key("sismember:missing")
+    left_members = ["left-only", "shared"]
+    right_members = ["right-only", "shared"]
+
+    assert Query.sadd(left, left_members) == {:ok, "2"}
+    assert Query.sadd(right, right_members) == {:ok, "2"}
+
+    assert Query.sismember(left, "left-only") == {:ok, "1"}
+    assert Query.sismember(right, "left-only") == {:ok, "0"}
+    assert Query.sismember(right, "right-only") == {:ok, "1"}
+    assert Query.sismember(left, "right-only") == {:ok, "0"}
+    assert Query.sismember(left, "neither") == {:ok, "0"}
+    assert Query.sismember(missing, "shared") == {:ok, "0"}
+
+    assert {:ok, actual_left} = Query.smembers(left)
+    assert {:ok, actual_right} = Query.smembers(right)
+    assert Enum.sort(actual_left) == left_members
+    assert Enum.sort(actual_right) == right_members
+    assert Query.smembers(missing) == {:ok, []}
+  end
+
+  test "standalone SISMEMBER addresses a map key as its JSON binary" do
+    map_key = key(%{kind: "sismember"})
+    json_key = Jason.encode!(map_key)
+    opts = [jsonable: true, encode_key: true]
+
+    assert Query.sadd(json_key, ["present"]) == {:ok, "1"}
+
+    assert Query.sismember(json_key, "present") == {:ok, "1"}
+    assert Query.sismember(map_key, "present", opts) == {:ok, "1"}
+    assert Query.sismember(json_key, "absent") == {:ok, "0"}
+    assert Query.sismember(map_key, "absent", opts) == {:ok, "0"}
+    assert Query.smembers(json_key) == {:ok, ["present"]}
+  end
+
+  test "standalone SISMEMBER compares a map member with its JSON binary" do
+    owned = key("sismember:json-member")
+    present = %{member: "present"}
+    absent = %{member: "absent"}
+    json_present = Jason.encode!(present)
+    json_absent = Jason.encode!(absent)
+    opts = [jsonable: true]
+
+    assert Query.sadd(owned, [json_present]) == {:ok, "1"}
+
+    assert Query.sismember(owned, json_present) == {:ok, "1"}
+    assert Query.sismember(owned, present, opts) == {:ok, "1"}
+    assert Query.sismember(owned, json_absent) == {:ok, "0"}
+    assert Query.sismember(owned, absent, opts) == {:ok, "0"}
+    assert Query.smembers(owned) == {:ok, [json_present]}
+  end
+
+  test "standalone SISMEMBER preserves raw key and member bytes with JSON options" do
+    owned = key("sismember:raw:" <> <<255, 0, 128>>)
+    missing = key("sismember:raw:" <> <<255, 0, 129>>)
+    present = <<254, 0, 128>>
+    absent = <<254, 0, 129>>
+    opts = [jsonable: true, encode_key: true]
+
+    assert Query.sadd(owned, [present]) == {:ok, "1"}
+
+    for read_opts <- [[], opts] do
+      assert Query.sismember(owned, present, read_opts) == {:ok, "1"}
+      assert Query.sismember(owned, absent, read_opts) == {:ok, "0"}
+      assert Query.sismember(missing, present, read_opts) == {:ok, "0"}
+    end
+
+    assert Query.smembers(owned) == {:ok, [present]}
+    assert Query.smembers(missing) == {:ok, []}
+  end
+
   test "smembers/1 with given key" do
     {:ok, "2"} = Query.sadd(key("key:1"), ["value1", "value2"])
 
