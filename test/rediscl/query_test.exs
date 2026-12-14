@@ -1855,6 +1855,67 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "2"} = del
   end
 
+  test "standalone DEL returns zero for a missing key and for a second deletion" do
+    owned = key("del-single:target")
+    missing = key("del-single:missing")
+
+    assert {:ok, "0"} = Query.del(missing)
+    assert {:error, :undefined} = Query.get(missing)
+    assert {:ok, "OK"} = Query.set(owned, "single payload")
+    assert {:ok, "single payload"} = Query.get(owned)
+
+    assert {:ok, "1"} = Query.del(owned)
+    assert {:error, :undefined} = Query.get(owned)
+    assert {:ok, "0"} = Query.del(owned)
+  end
+
+  test "standalone DEL counts distinct existing keys in an explicit list" do
+    first = key("del-list:first")
+    second = key("del-list:second")
+    missing = key("del-list:missing")
+    control = key("del-list:control")
+
+    assert {:ok, "OK"} = Query.set(first, "first payload")
+    assert {:ok, "OK"} = Query.set(second, "second payload")
+    assert {:ok, "OK"} = Query.set(control, "control payload")
+    assert {:ok, "first payload"} = Query.get(first)
+    assert {:ok, "second payload"} = Query.get(second)
+    assert {:error, :undefined} = Query.get(missing)
+
+    keys = [first, missing, second, first]
+    assert {:ok, "2"} = Query.del(keys)
+    assert {:error, :undefined} = Query.get(first)
+    assert {:error, :undefined} = Query.get(second)
+    assert {:error, :undefined} = Query.get(missing)
+    assert {:ok, "0"} = Query.del(keys)
+    assert {:ok, "control payload"} = Query.get(control)
+  end
+
+  test "standalone DEL with jsonable encodes map keys and preserves raw binary keys" do
+    mapped = key(%{key: :del_mixed})
+    encoded = Jason.encode!(mapped)
+    raw = key("del-mixed:raw:" <> <<255, 0, 128>>)
+    missing = key("del-mixed:missing")
+    control = key("del-mixed:control")
+    raw_value = <<128, 10, 0, 255>>
+
+    assert {:ok, "OK"} =
+             Query.set(mapped, %{"value" => "map payload"}, jsonable: true, encode_key: true)
+    assert {:ok, "OK"} = Query.set(raw, raw_value)
+    assert {:ok, "OK"} = Query.set(control, "untouched payload")
+    assert {:ok, ~s({"value":"map payload"})} = Query.get(encoded)
+    assert {:ok, ^raw_value} = Query.get(raw)
+    assert {:error, :undefined} = Query.get(missing)
+
+    keys = [raw, mapped, missing, mapped]
+    assert {:ok, "2"} = Query.del(keys, jsonable: true)
+    assert {:error, :undefined} = Query.get(encoded)
+    assert {:error, :undefined} = Query.get(raw)
+    assert {:error, :undefined} = Query.get(missing)
+    assert {:ok, "0"} = Query.del(keys, jsonable: true)
+    assert {:ok, "untouched payload"} = Query.get(control)
+  end
+
   test "lpush/2 with given key and values" do
     lpush = Query.lpush(key("list:1"), ["value1", "value2"])
 
