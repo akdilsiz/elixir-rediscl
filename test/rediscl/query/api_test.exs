@@ -215,6 +215,54 @@ defmodule Rediscl.Query.ApiTest do
              Api.del(["key:1", %{key: 2}], [{:jsonable, true}])
   end
 
+  test "builds list command vectors in Redis argument order" do
+    key = "list"
+    assert Api.llen(key) == ["LLEN", key]
+    assert Api.lindex(key, -2) == ["LINDEX", key, -2]
+    assert Api.lpop(key) == ["LPOP", key]
+    assert Api.rpop(key) == ["RPOP", key]
+    assert Api.lpop(key, 2) == ["LPOP", key, 2]
+    assert Api.rpop(key, 0) == ["RPOP", key, 0]
+    assert Api.ltrim(key, 1, -2) == ["LTRIM", key, 1, -2]
+    assert Api.linsert(key, :before, "p", "v") == ["LINSERT", key, "BEFORE", "p", "v"]
+    assert Api.linsert(key, :after, "p", "v") == ["LINSERT", key, "AFTER", "p", "v"]
+    assert Api.lpos(key, "v") == ["LPOS", key, "v"]
+  end
+
+  test "encodes list maps without changing binary arguments" do
+    key = %{"id" => "list"}
+    pivot = %{"pivot" => 1}
+    member = %{"member" => 2}
+    raw = <<"raw", 0, 255>>
+    opts = [jsonable: true, encode_key: true]
+    encoded_key = Jason.encode!(key)
+
+    assert Api.lpop(key, nil, opts) == ["LPOP", encoded_key]
+    assert Api.rpop(key, 2, opts) == ["RPOP", encoded_key, 2]
+
+    assert Api.linsert(key, :after, pivot, member, opts) ==
+             ["LINSERT", encoded_key, "AFTER", Jason.encode!(pivot), Jason.encode!(member)]
+
+    assert Api.lpos(raw, member, jsonable: true) == ["LPOS", raw, Jason.encode!(member)]
+    assert Api.linsert(raw, :before, raw, raw, opts) == ["LINSERT", raw, "BEFORE", raw, raw]
+  end
+
+  test "requires both JSON flags for map list keys" do
+    for opts <- [[], [jsonable: true], [encode_key: true]] do
+      assert_raise ArgumentError, "map list keys require jsonable: true and encode_key: true", fn ->
+        Api.llen(%{"id" => "list"}, opts)
+      end
+    end
+  end
+
+  test "requires jsonable for map list members" do
+    for opts <- [[], [encode_key: true]] do
+      assert_raise ArgumentError, "map list members require jsonable: true", fn ->
+        Api.lpos("list", %{"member" => 1}, opts)
+      end
+    end
+  end
+
   test "lpush/2" do
     assert ["LPUSH", "key:1", "1", "2", "3"] ==
              Api.lpush("key:1", ["1", "2", "3"])

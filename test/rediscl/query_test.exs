@@ -1933,6 +1933,88 @@ defmodule Rediscl.QueryTest do
     assert {:ok, "untouched payload"} = Query.get(control)
   end
 
+  test "reads repeated members and trims only the selected list using negative bounds" do
+    owned = key("list-trim")
+    control = key("list-trim-control")
+    assert {:ok, "5"} = Query.rpush(owned, ["a", "b", "a", "c", "d"])
+    assert {:ok, "2"} = Query.rpush(control, ["a", "control"])
+
+    assert {:ok, "5"} = Query.llen(owned)
+    assert {:ok, "d"} = Query.lindex(owned, -1)
+    assert {:error, :undefined} = Query.lindex(owned, -6)
+    assert {:ok, "0"} = Query.lpos(owned, "a")
+    assert {:error, :undefined} = Query.lpos(owned, "absent")
+
+    assert {:ok, "OK"} = Query.ltrim(owned, 1, -2)
+    assert {:ok, ["b", "a", "c"]} = Query.lrange(owned, 0, -1)
+    assert {:ok, "3"} = Query.command("LLEN", owned)
+    assert {:ok, "1"} = Query.lpos(owned, "a")
+    assert {:ok, ["a", "control"]} = Query.lrange(control, 0, -1)
+  end
+
+  test "pops from each end in order and distinguishes zero count from a missing list" do
+    owned = key("list-pop")
+    control = key("list-pop-control")
+    assert {:ok, "8"} = Query.rpush(owned, ["a", "b", "a", "c", "d", "e", "f", "g"])
+    assert {:ok, "1"} = Query.rpush(control, ["control"])
+
+    assert {:ok, []} = Query.lpop(owned, 0)
+    assert {:ok, []} = Query.rpop(owned, 0)
+    assert {:ok, "a"} = Query.lpop(owned)
+    assert {:ok, "g"} = Query.rpop(owned)
+    assert {:ok, ["b", "a"]} = Query.lpop(owned, 2)
+    assert {:ok, ["f", "e"]} = Query.rpop(owned, 2)
+    assert {:ok, ["c", "d"]} = Query.lrange(owned, 0, -1)
+    assert {:ok, ["d", "c"]} = Query.rpop(owned, 10)
+
+    assert {:error, :undefined} = Query.lpop(owned)
+    assert {:error, :undefined} = Query.rpop(owned)
+    assert {:error, :undefined} = Query.lpop(owned, 2)
+    assert {:error, :undefined} = Query.rpop(owned, 2)
+    assert {:ok, "0"} = Query.command("LLEN", owned)
+    assert {:ok, ["control"]} = Query.lrange(control, 0, -1)
+  end
+
+  test "inserts around the first matching pivot and distinguishes absent pivots and lists" do
+    owned = key("list-insert")
+    missing = key("list-insert-missing")
+    assert {:ok, "4"} = Query.rpush(owned, ["a", "p", "p", "z"])
+
+    assert {:ok, "5"} = Query.linsert(owned, :before, "p", "left")
+    assert {:ok, "6"} = Query.linsert(owned, :after, "p", "right")
+    assert {:ok, "-1"} = Query.linsert(owned, :after, "absent", "unused")
+    assert {:ok, ["a", "left", "p", "right", "p", "z"]} = Query.lrange(owned, 0, -1)
+
+    assert {:ok, "0"} = Query.linsert(missing, :before, "p", "unused")
+    assert {:ok, "OK"} = Query.ltrim(missing, 0, -1)
+    assert {:ok, "0"} = Query.llen(missing)
+    assert {:error, :undefined} = Query.lindex(missing, 0)
+    assert {:error, :undefined} = Query.lpos(missing, "p")
+    assert {:ok, []} = Query.lrange(missing, 0, -1)
+  end
+
+  test "addresses JSON list keys and members without changing raw binary bytes" do
+    owned = key(%{"id" => "list-json"})
+    physical = Jason.encode!(owned)
+    raw_key = key(<<"list-raw", 0, 255>>)
+    raw = <<"member", 0, 255>>
+    pivot = %{"pivot" => 1}
+    member = %{"member" => 2}
+    pivot_bytes = Jason.encode!(pivot)
+    member_bytes = Jason.encode!(member)
+    opts = [jsonable: true, encode_key: true]
+
+    assert {:ok, "2"} = Query.rpush(physical, [raw, pivot_bytes])
+    assert {:ok, "1"} = Query.rpush(raw_key, [raw])
+    assert {:ok, "1"} = Query.lpos(owned, pivot, opts)
+    assert {:ok, "0"} = Query.lpos(owned, raw, opts)
+    assert {:ok, "3"} = Query.linsert(owned, :after, pivot, member, opts)
+    assert {:ok, [^raw, ^pivot_bytes, ^member_bytes]} = Query.lrange(physical, 0, -1)
+
+    assert {:ok, "2"} = Query.linsert(raw_key, :before, raw, member, opts)
+    assert {:ok, [^member_bytes, ^raw]} = Query.lrange(raw_key, 0, -1)
+  end
+
   test "lpush/2 with given key and values" do
     lpush = Query.lpush(key("list:1"), ["value1", "value2"])
 
