@@ -106,6 +106,87 @@ defmodule RedisclTest do
     assert status == 0, output
   end
 
+  test "a full pool rejects writes without queuing them" do
+    [single, piped] =
+      for _ <- 1..2 do
+        "rediscl:pool-full:" <> Base.encode16(:crypto.strong_rand_bytes(16))
+      end
+
+    for {key, value} <- [{single, "10"}, {piped, "20"}] do
+      assert Query.get(key) == {:error, :undefined}
+      assert Query.set_ex(key, 120, value) == {:ok, "OK"}
+
+      on_exit(fn ->
+        assert Query.del(key) == {:ok, "1"}
+        assert Query.get(key) == {:error, :undefined}
+      end)
+
+      assert Query.get(key) == {:ok, value}
+    end
+
+    # The child has its own registered pool but uses the same compiled Work module.
+    child = ~S"""
+    import ExUnit.Assertions
+    alias Rediscl.Query
+    alias Rediscl.Work
+
+    [single, piped] = System.argv()
+    {:ok, _} = Application.ensure_all_started(:eredis)
+    {:ok, _} = Application.ensure_all_started(:poolboy)
+
+    {:ok, _pool} =
+      :poolboy.start_link(
+        [name: {:local, Rediscl}, worker_module: Work, size: 1, max_overflow: 1],
+        []
+      )
+
+    base = :poolboy.checkout(Rediscl, false, 1_000)
+    assert is_pid(base)
+
+    try do
+      assert Query.try_command(["GET", single]) == {:ok, "10"}
+      overflow = :poolboy.checkout(Rediscl, false, 1_000)
+      assert is_pid(overflow)
+
+      try do
+        assert base != overflow
+        assert Query.try_command(["INCR", single]) == {:error, :busy}
+        assert Query.try_pipe_results([["INCR", piped]]) == {:error, :busy}
+      after
+        :poolboy.checkin(Rediscl, overflow)
+      end
+    after
+      :poolboy.checkin(Rediscl, base)
+    end
+
+    assert Query.get(single) == {:ok, "10"}
+    assert Query.get(piped) == {:ok, "20"}
+    assert Query.try_command(["INCR", single]) == {:ok, "11"}
+    assert Query.try_pipe_results([["INCR", piped]]) == {:ok, [{:ok, "21"}]}
+    IO.puts("pool-full-ok:" <> single)
+    """
+
+    ebin_args =
+      Enum.flat_map([Rediscl, :poolboy, :eredis], fn module ->
+        path = :code.where_is_file(String.to_charlist("#{module}.beam"))
+        ["-pa", path |> List.to_string() |> Path.dirname()]
+      end)
+
+    {output, status} =
+      System.cmd(
+        "elixir",
+        ["--erl", "+S 2:2 +SDcpu 1 +SDio 1"] ++ ebin_args ++ ["-e", child, "--", single, piped],
+        env: Enum.map(~w(ELIXIR_ERL_OPTIONS ERL_AFLAGS ERL_FLAGS ERL_LIBS ERL_ZFLAGS), &{&1, nil}),
+        cd: System.tmp_dir!(),
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, output
+    assert String.contains?(output, "pool-full-ok:" <> single)
+    assert Query.get(single) == {:ok, "11"}
+    assert Query.get(piped) == {:ok, "21"}
+  end
+
   test "empty pipeline succeeds even after its deadline" do
     assert Query.try_pipe_results([]) == {:ok, []}
 
