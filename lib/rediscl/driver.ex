@@ -21,22 +21,28 @@ defmodule Rediscl.Driver do
   @spec start_link(endpoint(), deadline()) ::
           {:ok, pid()} | {:error, :deadline_exceeded | :connection_failed}
   def start_link(endpoint, deadline) do
-    with {:ok, pid} <- GenServer.start_link(__MODULE__, self()),
-         :ok <- GenServer.call(pid, {:connect, endpoint, deadline}, :infinity) do
+    request = {:connect, endpoint, deadline}
+
+    with {:ok, pid} <- otp_call(fn -> GenServer.start_link(__MODULE__, self()) end),
+         :ok <- otp_call(fn -> GenServer.call(pid, request, :infinity) end) do
       {:ok, pid}
     else
       {:error, :deadline_exceeded} -> {:error, :deadline_exceeded}
       _ -> {:error, :connection_failed}
     end
-  catch
-    :exit, _ -> {:error, :connection_failed}
   end
 
   # Trusted, preapproved one-command/one-reply vectors only. No session mode
   # changes, unsolicited pushes or pipelines. The driver owns the only timeout.
   @spec command(pid(), list(), deadline()) :: {:ok, RESP2.value()} | {:error, reason()}
   def command(pid, args, deadline) do
-    GenServer.call(pid, {:command, args, deadline}, :infinity)
+    otp_call(fn -> GenServer.call(pid, {:command, args, deadline}, :infinity) end)
+  end
+
+  # Startup maps both exit categories to a connection failure. For commands,
+  # an unexpected exit may mean the server already applied the write.
+  defp otp_call(operation) do
+    operation.()
   catch
     :exit, {:noproc, _} -> {:error, :closed}
     :exit, {:normal, _} -> {:error, :closed}

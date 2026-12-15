@@ -2,6 +2,7 @@ defmodule Rediscl.DriverTest do
   use ExUnit.Case, async: true
 
   alias Rediscl.Driver
+  alias Rediscl.RESP2
 
   @wait 2_000
   @quiet 40
@@ -578,7 +579,7 @@ defmodule Rediscl.DriverTest do
       ref: ref,
       timer: timer,
       deadline: expires_at,
-      parser: Rediscl.RESP2.new()
+      parser: RESP2.new()
     }
 
     {%{state | request: request}, tag}
