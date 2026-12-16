@@ -209,6 +209,74 @@ defmodule Rediscl.Connection.OwnerTest do
     assert_closed(scope)
   end
 
+  test "an invalid endpoint fails open without starting a Driver" do
+    {owner, token} = new_owner(%{endpoint: :error})
+    assert_open_failure(owner, token)
+  end
+
+  test "a zero connect budget retires the Driver before it can dial" do
+    {listener, port} = listen_tcp()
+    {owner, token} = new_owner(%{endpoint: {:ok, {@loopback, port}}, connect_timeout: 0})
+    assert_open_failure(owner, token)
+    assert {:error, :timeout} = :gen_tcp.accept(listener, 0)
+  end
+
+  test "open sends AUTH, SELECT and PING in order and waits for PONG" do
+    {listener, port} = listen_tcp()
+
+    {owner, token} =
+      new_owner(%{endpoint: {:ok, {@loopback, port}}, password: &fixture_password/0, database: 3})
+
+    tag = make_ref()
+    send(owner, {:"$gen_call", {self(), tag}, {token, :open}})
+    {:ok, peer} = :gen_tcp.accept(listener, @wait)
+    {_, auth} = setup_command(:auth)
+    {_, select} = setup_command(:select)
+    expect_wire(peer, auth)
+    assert %{op: :auth, driver: driver, until: budget} = :sys.get_state(owner)
+    refute_received {^tag, _}
+    assert :ok = :gen_tcp.send(peer, "+OK\r\n")
+    expect_wire(peer, select)
+    assert %{op: :select, driver: ^driver, until: ^budget} = :sys.get_state(owner)
+    refute_received {^tag, _}
+    assert :ok = :gen_tcp.send(peer, "+OK\r\n")
+    expect_wire(peer, @ping)
+    assert %{op: :ping, driver: ^driver, opening: nil} = :sys.get_state(owner)
+    refute_received {^tag, _}
+    assert :ok = :gen_tcp.send(peer, "+PONG\r\n")
+    assert_receive {^tag, :ok}, @wait
+    assert :ok = GenServer.call(owner, {token, :close})
+    assert_closed(%{owner: owner, driver: driver, peer: peer, listener: listener})
+  end
+
+  test "terminate returns even when the Driver DOWN has already been consumed" do
+    {:ok, driver} = GenServer.start_link(Driver, self())
+    ref = Process.monitor(driver)
+    assert :ok = GenServer.stop(driver)
+    assert_receive {:DOWN, ^ref, :process, ^driver, :normal}, @wait
+    assert :ok = Owner.terminate(:normal, %{driver: driver, driver_ref: ref})
+    refute Process.alive?(driver)
+  end
+
+  defp fixture_password, do: "fixture"
+
+  defp new_owner(settings) do
+    token = make_ref()
+    owner = start_supervised!({Owner, {self(), token, deadline()}})
+
+    :sys.replace_state(owner, fn %{op: :new} = state ->
+      %{state | opening: Map.merge(state.opening, settings)}
+    end)
+
+    {owner, token}
+  end
+
+  defp assert_open_failure(owner, token) do
+    monitor = Process.monitor(owner)
+    assert {:error, :connection_failed} = GenServer.call(owner, {token, :open}, @wait)
+    assert_receive {:DOWN, ^monitor, :process, ^owner, :normal}, @wait
+  end
+
   defp deadline, do: System.monotonic_time(:millisecond) + 5_000
 
   defp listen_tcp do

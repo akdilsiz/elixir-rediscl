@@ -2,6 +2,8 @@ defmodule Rediscl.Connection.Owner do
   @moduledoc false
   use GenServer, restart: :temporary
 
+  alias Rediscl.Driver
+
   @host Application.compile_env(:rediscl, :host, "127.0.0.1")
   @database Application.compile_env(:rediscl, :database, 0)
   @password Application.compile_env(:rediscl, :password, "")
@@ -45,6 +47,12 @@ defmodule Rediscl.Connection.Owner do
       token: token,
       deadline: deadline,
       until: deadline,
+      opening: %{
+        endpoint: @endpoint,
+        connect_timeout: @connect_timeout,
+        password: &password/0,
+        database: @database
+      },
       driver: nil,
       driver_ref: nil,
       request: nil,
@@ -78,12 +86,15 @@ defmodule Rediscl.Connection.Owner do
     wait(s)
   end
 
+  # Keep credentials out of the opening state and its diagnostic representation.
+  defp password, do: @password
+
   defp open(s) do
-    until = min(s.deadline, now() + @connect_timeout)
+    until = min(s.deadline, now() + s.opening.connect_timeout)
 
     # Only init runs synchronously. All socket work stays in the linked Driver.
-    with {:ok, endpoint} <- @endpoint,
-         {:ok, driver} <- GenServer.start_link(Rediscl.Driver, self()) do
+    with {:ok, endpoint} <- s.opening.endpoint,
+         {:ok, driver} <- GenServer.start_link(Driver, self()) do
       linked = %{s | driver: driver, driver_ref: Process.monitor(driver), until: until}
       request(linked, :connecting, {:owner_connect, endpoint, until})
     else
@@ -95,25 +106,27 @@ defmodule Rediscl.Connection.Owner do
     if now() >= s.until do
       finish(s, {:error, if(op == :connecting, do: setup_failure(s), else: :deadline_exceeded)})
     else
-      ref = Rediscl.Driver.request(s.driver, message)
+      ref = Driver.request(s.driver, message)
       wait(%{s | op: op, request: ref})
     end
   end
 
   # AUTH and SELECT share the original connect budget, not a fresh one per step.
   defp prepare(s, step) do
+    password = if step == :connecting, do: s.opening.password.()
+
     cond do
       now() >= s.until ->
         expire(s)
 
-      step == :connecting and @password not in [nil, "", []] ->
-        request(s, :auth, {:command, ["AUTH", to_string(@password)], s.until})
+      password not in [nil, "", []] ->
+        request(s, :auth, {:command, ["AUTH", to_string(password)], s.until})
 
-      step != :select and @database != 0 ->
-        request(s, :select, {:command, ["SELECT", to_string(@database)], s.until})
+      step != :select and s.opening.database != 0 ->
+        request(s, :select, {:command, ["SELECT", to_string(s.opening.database)], s.until})
 
       true ->
-        dispatch(s, :ping)
+        dispatch(%{s | opening: nil}, :ping)
     end
   end
 
@@ -148,7 +161,7 @@ defmodule Rediscl.Connection.Owner do
   def handle_info(:timeout, s), do: wait(s)
 
   # Only the current Driver and the single outstanding tag can advance the scope.
-  def handle_info({{Rediscl.Driver, driver, ref}, reply}, %{driver: driver, request: ref} = s)
+  def handle_info({{Driver, driver, ref}, reply}, %{driver: driver, request: ref} = s)
       when is_reference(ref) and s.op != :closing,
       do: driver_reply(%{s | request: nil}, reply)
 
