@@ -5,6 +5,7 @@ defmodule Rediscl.Driver do
   alias Rediscl.RESP2
 
   @type endpoint :: {:inet.ip_address(), :inet.port_number()} | {:local, binary()}
+  @typep owner_endpoint :: endpoint() | {charlist(), :inet.port_number()}
   @type deadline :: integer()
   @type reason ::
           :closed
@@ -37,6 +38,21 @@ defmodule Rediscl.Driver do
   @spec command(pid(), list(), deadline()) :: {:ok, RESP2.value()} | {:error, reason()}
   def command(pid, args, deadline) do
     otp_call(fn -> GenServer.call(pid, {:command, args, deadline}, :infinity) end)
+  end
+
+  # Internal, monitored Owner path. Reuse the same send, timer and reply logic
+  # as synchronous calls without depending on OTP 23 request aliases.
+  @doc false
+  @spec request(
+          pid(),
+          {:connect, endpoint(), deadline()}
+          | {:owner_connect, owner_endpoint(), deadline()}
+          | {:command, list(), deadline()}
+        ) :: reference()
+  def request(driver, message) do
+    ref = make_ref()
+    GenServer.cast(driver, {:request, self(), ref, message})
+    ref
   end
 
   # Startup maps both exit categories to a connection failure. For commands,
@@ -73,12 +89,34 @@ defmodule Rediscl.Driver do
   end
 
   @impl true
+  def handle_cast({:request, owner, ref, message}, %{owner: owner} = state)
+      when is_reference(ref) do
+    from = {owner, {__MODULE__, self(), ref}}
+
+    case handle_call(message, from, state) do
+      {:reply, reply, next} ->
+        GenServer.reply(from, reply)
+        {:noreply, next}
+
+      {:stop, reason, reply, next} ->
+        GenServer.reply(from, reply)
+        {:stop, reason, next}
+
+      pending ->
+        pending
+    end
+  end
+
+  def handle_cast(_, state), do: {:noreply, state}
+
+  @impl true
   def handle_call(
-        {:connect, endpoint, deadline},
+        {mode, endpoint, deadline},
         {owner, _},
         %{owner: owner, socket: nil} = state
-      ) do
-    case connect(state, endpoint, deadline) do
+      )
+      when mode in [:connect, :owner_connect] do
+    case connect(state, mode, endpoint, deadline) do
       {:ok, socket} ->
         connected = %{state | socket: socket}
 
@@ -153,26 +191,62 @@ defmodule Rediscl.Driver do
     :ok
   end
 
-  # Use address tuples only, never DNS. Local sockets use the same raw TCP API.
-  defp connect(state, endpoint, deadline) do
-    case remaining(state, deadline) do
-      0 -> {:error, :deadline_exceeded}
-      timeout -> open_socket(state.connect, endpoint, timeout)
+  # Only isolated scopes opt into name resolution and TCP keepalive. The
+  # linked Driver can be killed even while the resolver is still blocked.
+  defp connect(state, mode, endpoint, deadline) do
+    case {mode, endpoint} do
+      {:owner_connect, {name, port}} when is_list(name) and port in 0..65_535 ->
+        connect_name(state, name, port, deadline, [:inet6, :inet])
+
+      _ ->
+        dial(state, mode, endpoint, deadline)
     end
   catch
     _, _ -> {:error, :connection_failed}
   end
 
-  defp open_socket(connect, {:local, path}, timeout) when is_binary(path),
+  defp connect_name(_, _, _, _, []), do: {:error, :connection_failed}
+
+  defp connect_name(state, name, port, deadline, [family | rest]) do
+    # Try IPv6 first, then IPv4 if no connection was made. No retry after
+    # acquiring a socket, even if arming, AUTH, SELECT or PING fails.
+    with timeout when timeout > 0 <- remaining(state, deadline),
+         {:ok, addresses} <- :inet.getaddrs(name, family, timeout) do
+      addresses
+      |> Enum.uniq()
+      |> Enum.reduce_while({:error, :connection_failed}, fn ip, _ ->
+        case dial(state, :owner_connect, {ip, port}, deadline) do
+          {:error, :connection_failed} = failed -> {:cont, failed}
+          result -> {:halt, result}
+        end
+      end)
+    else
+      0 -> {:error, :deadline_exceeded}
+      {:error, _} -> {:error, :connection_failed}
+    end
+    |> case do
+      {:error, :connection_failed} -> connect_name(state, name, port, deadline, rest)
+      result -> result
+    end
+  end
+
+  defp dial(state, mode, endpoint, deadline) do
+    case remaining(state, deadline) do
+      0 -> {:error, :deadline_exceeded}
+      timeout -> open_socket(state.connect, endpoint, mode, timeout)
+    end
+  end
+
+  defp open_socket(connect, {:local, path}, _, timeout) when is_binary(path),
     do: open_socket(connect, {:local, path}, 0, [], timeout)
 
-  defp open_socket(connect, {ip, port}, timeout) when tuple_size(ip) == 4,
-    do: open_socket(connect, ip, port, [:inet], timeout)
+  defp open_socket(connect, {ip, port}, mode, timeout) when tuple_size(ip) in [4, 8] do
+    family = if tuple_size(ip) == 4, do: :inet, else: :inet6
+    options = if mode == :owner_connect, do: [family, keepalive: true], else: [family]
+    open_socket(connect, ip, port, options, timeout)
+  end
 
-  defp open_socket(connect, {ip, port}, timeout) when tuple_size(ip) == 8,
-    do: open_socket(connect, ip, port, [:inet6], timeout)
-
-  defp open_socket(_, _, _), do: {:error, :connection_failed}
+  defp open_socket(_, _, _, _), do: {:error, :connection_failed}
 
   defp open_socket(connect, address, port, family, timeout) when port in 0..65_535 do
     options = family ++ [:binary, packet: :raw, active: false, send_timeout_close: true]
