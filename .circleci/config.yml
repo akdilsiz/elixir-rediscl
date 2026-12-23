@@ -12,7 +12,20 @@ jobs:
       - run: mix local.rebar --force
       - run: mix deps.get --only test
       - run: MIX_ENV=test mix deps.compile
-      - run: mix coveralls.circle
+      - run: mix coveralls.multiple --type circle --type json
+      - run:
+          name: Upload coverage to Codecov
+          environment:
+            CODECOV_CLI_VERSION: v11.4.0
+            CODECOV_CLI_SHA256: d52b21992a19872bc3fb3f2561eb90957a79fe33580e8467b53a48838e5c87e1
+          command: |
+            curl --fail --silent --show-error --proto '=https' --output codecov \
+              "https://cli.codecov.io/${CODECOV_CLI_VERSION}/linux/codecov"
+            # The pinned checksum must match before the downloaded file may run.
+            echo "${CODECOV_CLI_SHA256}  codecov" | sha256sum --check --strict -
+            chmod +x codecov
+            # The CLI reads CODECOV_TOKEN from the CircleCI project settings.
+            ./codecov upload-process --disable-search --file coverage/excoveralls.json
 
 
   prepare-otp22-dependencies:
