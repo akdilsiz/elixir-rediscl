@@ -20,7 +20,7 @@ defmodule Rediscl.Driver do
   @max_timeout 4_294_967_295
   @request_modes [:command, :query, :query_pipe]
   # Only the verified OTP22 build can extend numeric credit to query pipelines.
-  @pipeline_credit System.otp_release() == "22"
+  @pipeline_window if(System.otp_release() == "22", do: 2, else: :once)
 
   # Connect in the owner process after linking so failed connects stop normally.
   # Only :owner_connect resolves host names and enables TCP keepalive.
@@ -334,19 +334,17 @@ defmodule Rediscl.Driver do
   # sockets, other backends and unverified runtimes on the one-shot path.
   defp single_window(_socket, {:local, _}), do: :once
 
-  defp single_window(socket, _endpoint) when is_port(socket) do
-    if :erlang.system_info(:otp_release) in [~c"22", ~c"23"] and
-         Port.info(socket, :name) == {:name, ~c"tcp_inet"} do
+  defp single_window(socket, _endpoint) do
+    if is_port(socket) and Port.info(socket, :name) == {:name, ~c"tcp_inet"} and
+         :erlang.system_info(:otp_release) in [~c"22", ~c"23"] do
       2
     else
       :once
     end
   end
 
-  defp single_window(_, _), do: :once
-
-  defp request_window(%{single_window: 2}, nil), do: 2
-  defp request_window(_, _), do: :once
+  defp request_window(%{single_window: 2}, :query_pipe), do: @pipeline_window
+  defp request_window(%{single_window: window}, _), do: window
 
   # A complete, immutable initial state: no socket, request, or reply bytes.
   # Fragment parsing returns a new value local to the pending request.
@@ -377,12 +375,7 @@ defmodule Rediscl.Driver do
   defp release_caller(%{ref: ref}), do: Process.demonitor(ref, [:flush])
 
   defp prepare_send(state, {caller, _} = from, data, deadline, count, mode) do
-    window =
-      case {mode, count, state} do
-        {:query_pipe, _, %{single_window: 2}} when @pipeline_credit -> 2
-        _ -> request_window(state, count)
-      end
-
+    window = request_window(state, mode)
     tracking = track_caller(state.owner, from, deadline, mode, window)
     timeout = remaining(state, deadline)
 
@@ -440,10 +433,9 @@ defmodule Rediscl.Driver do
     end
   end
 
-  defp decoder(nil, 2, mode), do: Map.put(decoder(nil, :once, mode), :first_delivery, true)
+  defp decoder(count, 2, mode), do: Map.put(decoder(count, :once, mode), :first_delivery, true)
   defp decoder(nil, :once, :command), do: %{parser: RESP2.new()}
   defp decoder(nil, :once, :query), do: %{parser: @query_parser}
-  defp decoder(count, 2, mode), do: Map.put(decoder(count, :once, mode), :first_delivery, true)
   defp decoder(count, :once, :query_pipe), do: %{parser: @query_parser, left: count, replies: []}
 
   defp decode(%{left: count, replies: []} = request, <<?+, _::binary>> = chunk) when count > 1 do
