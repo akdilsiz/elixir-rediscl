@@ -2,12 +2,36 @@ defmodule Rediscl.Connection.Owner do
   @moduledoc false
   use GenServer, restart: :temporary
 
+  alias Rediscl.Driver
+
   @host Application.compile_env(:rediscl, :host, "127.0.0.1")
-  @port Application.compile_env(:rediscl, :port, 6379)
   @database Application.compile_env(:rediscl, :database, 0)
   @password Application.compile_env(:rediscl, :password, "")
   @connect_timeout Application.compile_env(:rediscl, :connect_timeout, 5_000)
   @command_timeout Application.compile_env(:rediscl, :command_timeout, 5_000)
+
+  # Parse literals here, but leave name resolution to the cancellable Driver.
+  port = Application.compile_env(:rediscl, :port, 6379)
+
+  @endpoint (case @host do
+               {:local, path} when is_binary(path) or is_list(path) ->
+                 {:ok, {:local, IO.iodata_to_binary(path)}}
+
+               ip when tuple_size(ip) in [4, 8] ->
+                 {:ok, {ip, port}}
+
+               host when is_binary(host) or is_list(host) ->
+                 name = to_charlist(host)
+
+                 case :inet.parse_strict_address(name) do
+                   {:ok, ip} -> {:ok, {ip, port}}
+                   {:error, _} when name != [] -> {:ok, {name, port}}
+                   _ -> :error
+                 end
+
+               _ ->
+                 :error
+             end)
 
   @doc false
   @spec start_link({pid(), reference(), integer()}) :: GenServer.on_start()
@@ -23,8 +47,15 @@ defmodule Rediscl.Connection.Owner do
       token: token,
       deadline: deadline,
       until: deadline,
+      opening: %{
+        endpoint: @endpoint,
+        connect_timeout: @connect_timeout,
+        password: &password/0,
+        database: @database
+      },
       driver: nil,
       driver_ref: nil,
+      request: nil,
       op: :new,
       from: nil
     }
@@ -55,35 +86,47 @@ defmodule Rediscl.Connection.Owner do
     wait(s)
   end
 
+  # Keep credentials out of the opening state and its diagnostic representation.
+  defp password, do: @password
+
   defp open(s) do
-    owner = self()
-    until = min(s.deadline, now() + @connect_timeout)
-    driver = :proc_lib.spawn_link(fn -> connect(owner, until) end)
-    wait(%{s | driver: driver, driver_ref: Process.monitor(driver), op: :connecting, until: until})
+    until = min(s.deadline, now() + s.opening.connect_timeout)
+
+    # Only init runs synchronously. All socket work stays in the linked Driver.
+    with {:ok, endpoint} <- s.opening.endpoint,
+         {:ok, driver} <- GenServer.start_link(Driver, self()) do
+      linked = %{s | driver: driver, driver_ref: Process.monitor(driver), until: until}
+      request(linked, :connecting, {:owner_connect, endpoint, until})
+    else
+      _ -> finish(s, {:error, :connection_failed})
+    end
   end
 
-  # eredis 1.7.1: keep the driver PID known even while init blocks on socket I/O.
-  defp connect(owner, until) do
-    timeout = remaining(until)
-    if timeout == 0, do: exit(:normal)
+  defp request(s, op, message) do
+    if now() >= s.until do
+      finish(s, {:error, if(op == :connecting, do: setup_failure(s), else: :deadline_exceeded)})
+    else
+      ref = Driver.request(s.driver, message)
+      wait(%{s | op: op, request: ref})
+    end
+  end
 
-    options = [
-      host: @host,
-      port: @port,
-      database: @database,
-      password: to_charlist(@password),
-      connect_timeout: timeout,
-      reconnect_sleep: :no_reconnect,
-      socket_options: [{:keepalive, true}]
-    ]
+  # AUTH and SELECT share the original connect budget, not a fresh one per step.
+  defp prepare(s, step) do
+    password = if step == :connecting, do: s.opening.password.()
 
-    case :eredis_client.init(options) do
-      {:ok, state} ->
-        send(owner, {:connected, self()})
-        :gen_server.enter_loop(:eredis_client, [], state)
+    cond do
+      now() >= s.until ->
+        expire(s)
 
-      _ ->
-        exit(:normal)
+      password not in [nil, "", []] ->
+        request(s, :auth, {:command, ["AUTH", to_string(password)], s.until})
+
+      step != :select and s.opening.database != 0 ->
+        request(s, :select, {:command, ["SELECT", to_string(s.opening.database)], s.until})
+
+      true ->
+        dispatch(%{s | opening: nil}, :ping)
     end
   end
 
@@ -97,8 +140,7 @@ defmodule Rediscl.Connection.Owner do
 
       true ->
         until = min(s.deadline, now() + @command_timeout)
-        :ok = :eredis.q_async(s.driver, params(op), self())
-        wait(%{s | op: op, until: until})
+        request(%{s | until: until}, op, {:command, params(op), until})
     end
   end
 
@@ -108,12 +150,62 @@ defmodule Rediscl.Connection.Owner do
   defp params({:set_name, name}), do: ["CLIENT", "SETNAME", name]
 
   @impl true
-  def handle_info({:connected, driver}, %{driver: driver, op: :connecting} = s) do
-    if now() >= s.until, do: expire(s), else: dispatch(s, :ping)
+  def handle_info({:DOWN, ref, :process, _, _}, %{caller_ref: ref} = s), do: finish(s, nil)
+
+  def handle_info({:DOWN, ref, :process, driver, _}, %{driver_ref: ref, driver: driver} = s) do
+    if s.from, do: GenServer.reply(s.from, {:error, disconnected(s)})
+    {:stop, :normal, %{s | driver: nil}}
   end
 
+  def handle_info({:cancel, token}, %{token: token} = s), do: finish(s, nil)
+  def handle_info(:timeout, s), do: wait(s)
+
+  # Only the current Driver and the single outstanding tag can advance the scope.
+  def handle_info({{Driver, driver, ref}, reply}, %{driver: driver, request: ref} = s)
+      when is_reference(ref) and s.op != :closing,
+      do: driver_reply(%{s | request: nil}, reply)
+
+  def handle_info(_, %{request: ref} = s) when is_reference(ref), do: wait(s)
+
   def handle_info({:response, reply}, %{from: from, op: op} = s)
-      when not is_nil(from) and op not in [:connecting, :closing] do
+      when not is_nil(from) and op not in [:connecting, :closing],
+      do: complete(s, reply)
+
+  def handle_info(_, s), do: wait(s)
+
+  defp driver_reply(%{op: :connecting} = s, :ok), do: prepare(s, :connecting)
+
+  defp driver_reply(%{op: op} = s, {:ok, {:simple, "OK"}}) when op in [:auth, :select],
+    do: prepare(s, op)
+
+  defp driver_reply(%{op: op} = s, _) when op in [:connecting, :auth, :select],
+    do: finish(s, {:error, setup_failure(s)})
+
+  defp driver_reply(%{op: :ping} = s, {:ok, {:simple, "PONG"}}), do: complete(s, {:ok, "PONG"})
+  defp driver_reply(%{op: :ping} = s, _), do: finish(s, {:error, setup_failure(s)})
+
+  defp driver_reply(%{op: :client_id} = s, {:ok, {:integer, id}}), do: complete(s, {:ok, id})
+  defp driver_reply(%{op: :get_name} = s, {:ok, {:bulk, name}}), do: complete(s, {:ok, name})
+
+  defp driver_reply(%{op: {:set_name, _}} = s, {:ok, {:simple, "OK"}}),
+    do: complete(s, {:ok, "OK"})
+
+  defp driver_reply(s, {:ok, {:error, reason}}), do: complete(s, {:error, reason})
+  defp driver_reply(s, {:error, :deadline_exceeded}), do: finish(s, {:error, :deadline_exceeded})
+
+  # Encoder rejections precede any send. Retire this scope without claiming a
+  # Redis reply or an uncertain write; the public contract has no codec error.
+  defp driver_reply(s, {:error, reason})
+       when reason in [:closed, :limit_exceeded, :invalid_command],
+       do: finish(s, {:error, :closed})
+
+  defp driver_reply(s, _), do: finish(s, {:error, :outcome_unknown})
+
+  defp setup_failure(s) do
+    if now() >= s.deadline, do: :deadline_exceeded, else: :connection_failed
+  end
+
+  defp complete(%{op: op, from: from} = s, reply) do
     case decode(op, reply) do
       {:error, _} = error ->
         finish(s, error)
@@ -141,17 +233,6 @@ defmodule Rediscl.Connection.Owner do
     end
   end
 
-  def handle_info({:DOWN, ref, :process, _, _}, %{caller_ref: ref} = s), do: finish(s, nil)
-
-  def handle_info({:DOWN, ref, :process, driver, _}, %{driver_ref: ref, driver: driver} = s) do
-    if s.from, do: GenServer.reply(s.from, {:error, disconnected(s)})
-    {:stop, :normal, %{s | driver: nil}}
-  end
-
-  def handle_info({:cancel, token}, %{token: token} = s), do: finish(s, nil)
-  def handle_info(:timeout, s), do: wait(s)
-  def handle_info(_, s), do: wait(s)
-
   defp wait(%{op: :closing} = s), do: {:noreply, s}
 
   defp wait(s) do
@@ -163,14 +244,16 @@ defmodule Rediscl.Connection.Owner do
 
   defp expire(s) do
     reason =
-      if s.op in [:new, :connecting, :ping, :ready] and now() >= s.deadline,
+      if s.op in [:new, :connecting, :auth, :select, :ping, :ready] and now() >= s.deadline,
         do: :deadline_exceeded,
         else: disconnected(s)
 
     finish(s, {:error, reason})
   end
 
-  defp disconnected(%{op: op}) when op in [:connecting, :ping], do: :connection_failed
+  defp disconnected(%{op: op}) when op in [:connecting, :auth, :select, :ping],
+    do: :connection_failed
+
   defp disconnected(%{op: op}) when op in [:new, :ready, :closing], do: :closed
   defp disconnected(_), do: :outcome_unknown
 
@@ -178,7 +261,10 @@ defmodule Rediscl.Connection.Owner do
   defp decode(:ping, _), do: {:error, :connection_failed}
   defp decode(:get_name, {:ok, name}) when name in [nil, :undefined], do: {:ok, nil}
   defp decode(:get_name, {:ok, name}) when is_binary(name), do: {:ok, name}
-  defp decode(:client_id, {:ok, id}) when is_binary(id) or is_integer(id), do: {:ok, to_string(id)}
+
+  defp decode(:client_id, {:ok, id}) when is_binary(id) or is_integer(id),
+    do: {:ok, to_string(id)}
+
   defp decode({:set_name, _}, {:ok, "OK"}), do: {:ok, "OK"}
   defp decode(_, {:error, reason}) when is_binary(reason), do: {:error, {:redis, reason}}
   defp decode(_, {:error, :no_connection}), do: {:error, :closed}
