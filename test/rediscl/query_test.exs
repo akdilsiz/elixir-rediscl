@@ -3,6 +3,7 @@ defmodule Rediscl.QueryTest do
   doctest Rediscl
 
   alias Jason.DecodeError
+  alias Rediscl.Driver
   alias Rediscl.Error.InvalidResponseError
   alias Rediscl.Query
   alias Rediscl.Query.Pipe
@@ -267,7 +268,7 @@ defmodule Rediscl.QueryTest do
     try do
       assert %{conn: client} = :sys.get_state(worker)
       monitor = Process.monitor(client)
-      assert :ok = Rediscl.Driver.close(client)
+      assert :ok = Driver.close(client)
       assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
 
       deadline = System.monotonic_time(:millisecond) + 5_000

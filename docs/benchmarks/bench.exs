@@ -23,6 +23,8 @@ for file <- ~w(resp2/encoder resp2/simple_replies resp2 driver connection/owner 
 end
 
 defmodule PoolStartup do
+  alias Rediscl.Driver
+
   defmodule Worker do
     alias Rediscl.Work
 
@@ -87,7 +89,7 @@ defmodule PoolStartup do
     String.to_integer(digits)
   end
 
-  def query(conn, command), do: Rediscl.Driver.query(conn, command, deadline(1_000))
+  def query(conn, command), do: Driver.query(conn, command, deadline(1_000))
   def deadline(ms), do: System.monotonic_time(:millisecond) + ms
 end
 
