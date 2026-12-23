@@ -317,6 +317,134 @@ defmodule Rediscl.DriverTest do
     assert_no_connection(listener)
   end
 
+  describe "pool queries" do
+    test "send every accepted argument type with its established wire bytes" do
+      {driver, peer, _listener} = open_connection()
+      large = 123_456_789_012_345_678_901_234_567_890
+      term = {:tuple, 1}
+
+      cases = [
+        {"text", "text"},
+        {:atom, "atom"},
+        {nil, "nil"},
+        {-7, "-7"},
+        {large, "123456789012345678901234567890"},
+        {1.5, "1.5"},
+        {[?a, "b", [0, 255]], <<"ab", 0, 255>>},
+        {"", ""},
+        {term, :erlang.term_to_binary(term)}
+      ]
+
+      for {argument, bytes} <- cases do
+        command = ["SET", "alpha", argument]
+        call = start_call(fn -> Driver.query(driver, command, deadline()) end)
+        header = "*3\r\n$3\r\nSET\r\n$5\r\nalpha\r\n$#{byte_size(bytes)}\r\n"
+        expect_wire(peer, header <> bytes <> "\r\n")
+        assert :ok = :gen_tcp.send(peer, "+OK\r\n")
+        expect_result(call, {:ok, "OK"})
+      end
+
+      assert :ok = Driver.close(driver)
+    end
+
+    test "return plain values for every reply type" do
+      {driver, peer, _listener} = open_connection()
+
+      cases = [
+        {"+OK\r\n", {:ok, "OK"}},
+        {":+007\r\n", {:ok, "+007"}},
+        {"$-1\r\n", {:ok, :undefined}},
+        {"*-1\r\n", {:ok, :undefined}},
+        {"*0\r\n", {:ok, []}},
+        {"-ERR synthetic\r\n", {:error, "ERR synthetic"}},
+        {"*4\r\n:1\r\n$-1\r\n-ERR nested\r\n*1\r\n+in\r\n",
+         {:ok, ["1", :undefined, "ERR nested", ["in"]]}}
+      ]
+
+      for {reply, expected} <- cases do
+        call = start_call(fn -> Driver.query(driver, ["GET", "alpha"], deadline()) end)
+        expect_wire(peer, @get)
+        assert :ok = :gen_tcp.send(peer, reply)
+        expect_result(call, expected)
+      end
+
+      assert :ok = Driver.close(driver)
+    end
+
+    test "accept a reply beyond the limits of typed commands" do
+      {driver, peer, _listener} = open_connection()
+      value = :binary.copy("x", 8_388_609)
+      call = start_call(fn -> Driver.query(driver, ["GET", "alpha"], now() + 10_000) end)
+      expect_wire(peer, @get)
+      assert :ok = :gen_tcp.send(peer, ["$8388609\r\n", value, "\r\n"])
+      assert_receive {:command_result, ^call, {:ok, received}}, 10_000
+      assert received == value
+      assert :ok = Driver.close(driver)
+    end
+
+    test "keep the order of a long pipeline across fragments" do
+      {driver, peer, _listener} = open_connection()
+      count = 1_000
+      commands = for n <- 1..count, do: ["ECHO", n]
+      call = start_call(fn -> Driver.query_pipe(driver, commands, now() + 10_000) end)
+
+      wire =
+        for n <- 1..count, into: "" do
+          text = Integer.to_string(n)
+          "*2\r\n$4\r\nECHO\r\n$#{byte_size(text)}\r\n#{text}\r\n"
+        end
+
+      expect_wire(peer, wire)
+      replies = for n <- 1..count, into: "", do: "+#{n}\r\n"
+      # Split inside a value so neither half is a complete status pipeline.
+      <<first::binary-size(1_001), rest::binary>> = replies
+      assert :ok = :gen_tcp.send(peer, first)
+      assert :ok = :gen_tcp.send(peer, rest)
+      expected = for n <- 1..count, do: {:ok, Integer.to_string(n)}
+      assert_receive {:command_result, ^call, ^expected}, 10_000
+      assert :ok = Driver.close(driver)
+    end
+
+    test "separate command errors from values in one pipeline" do
+      {driver, peer, _listener} = open_connection()
+      commands = [["PING"], ["GET", "alpha"], ["PING"]]
+      call = start_call(fn -> Driver.query_pipe(driver, commands, deadline()) end)
+      expect_wire(peer, "*1\r\n$4\r\nPING\r\n" <> @get <> "*1\r\n$4\r\nPING\r\n")
+      assert :ok = :gen_tcp.send(peer, "+PONG\r\n-ERR synthetic\r\n+PONG\r\n")
+      expect_result(call, [{:ok, "PONG"}, {:error, "ERR synthetic"}, {:ok, "PONG"}])
+      assert :ok = Driver.close(driver)
+    end
+
+    test "reject an invalid command before any byte of its pipeline is sent" do
+      {driver, peer, _listener} = open_connection()
+
+      for invalid <- [[], :command, ["GET" | "alpha"], ["GET", [:not_iodata]]] do
+        assert Driver.query(driver, invalid, deadline()) == {:error, :invalid_command}
+        pipeline = [["INCR", "counter"], invalid]
+        assert Driver.query_pipe(driver, pipeline, deadline()) == {:error, :invalid_command}
+      end
+
+      assert Driver.query_pipe(driver, [], deadline()) == []
+      assert_no_wire(peer)
+      assert :ok = Driver.close(driver)
+    end
+
+    test "retire a connection with an unread reply before the next write" do
+      {driver, peer, listener} = open_connection()
+      down = Process.monitor(driver)
+      trace_driver(driver)
+      assert :ok = :sys.suspend(driver)
+      call = start_call(fn -> Driver.query(driver, ["INCR", "counter"], deadline()) end)
+      assert :ok = :gen_tcp.send(peer, "+stale\r\n")
+      assert_receive {:trace, ^driver, :receive, {:tcp, _socket, "+stale\r\n"}}, @wait
+      assert :ok = :sys.resume(driver)
+      assert_receive {:command_result, ^call, {:error, :closed}}, @wait
+      assert_receive {:DOWN, ^down, :process, ^driver, :normal}, @wait
+      assert {:error, :closed} = :gen_tcp.recv(peer, 0, @wait)
+      assert_no_connection(listener)
+    end
+  end
+
   describe "GenServer callbacks with controlled socket state" do
     test "rejects a command on a closed local socket before any write" do
       {state, peer} = callback_connection()
@@ -621,10 +749,13 @@ defmodule Rediscl.DriverTest do
     assert :gen_tcp.accept(listener, @quiet) == {:error, :timeout}
   end
 
-  defp command(driver, args, deadline \\ deadline()) do
+  defp command(driver, args, deadline \\ deadline()),
+    do: start_call(fn -> Driver.command(driver, args, deadline) end)
+
+  defp start_call(call) do
     test = self()
     ref = make_ref()
-    spawn(fn -> send(test, {:command_result, ref, Driver.command(driver, args, deadline)}) end)
+    spawn(fn -> send(test, {:command_result, ref, call.()}) end)
     ref
   end
 

@@ -267,7 +267,7 @@ defmodule Rediscl.QueryTest do
     try do
       assert %{conn: client} = :sys.get_state(worker)
       monitor = Process.monitor(client)
-      assert :ok = :eredis.stop(client)
+      assert :ok = Rediscl.Driver.close(client)
       assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
 
       deadline = System.monotonic_time(:millisecond) + 5_000

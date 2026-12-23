@@ -33,6 +33,10 @@ defmodule Rediscl.Connection.Owner do
                  :error
              end)
 
+  # The pool and isolated scopes must read host names, IPs and paths alike.
+  @doc false
+  def configured_endpoint, do: @endpoint
+
   @doc false
   @spec start_link({pid(), reference(), integer()}) :: GenServer.on_start()
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
