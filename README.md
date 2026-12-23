@@ -81,6 +81,22 @@ def deps do
 end
 ```
 
+### Poolboy dependency
+
+Rediscl uses [`poolboy_continued`](https://hex.pm/packages/poolboy_continued),
+which provides the same `:poolboy` application as the original `poolboy`
+package. If another dependency requires the original package, Mix reports a
+conflict. Choose one package for the whole project in your `mix.exs`:
+
+```elixir
+{:poolboy, "~> 1.6 and >= 1.6.1", hex: :poolboy_continued, override: true}
+```
+
+Test the other dependency with this version. When a lost worker cannot be
+replaced, the pool now stays up and retries instead of stopping. If an overflow
+worker cannot start, the caller exits with `worker_start_failed`. Restart the
+application to upgrade; hot upgrades are not supported.
+
 ## Worker startup benchmarks
 
 On a local Valkey 8.1.1 server, all **32,768 workers** answered `PING` in

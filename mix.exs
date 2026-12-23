@@ -68,7 +68,7 @@ defmodule Rediscl.MixProject do
   defp deps do
     [
       {:eredis, "~> 1.7"},
-      {:poolboy, "~> 1.5"},
+      {:poolboy, "~> 1.6 and >= 1.6.1", hex: :poolboy_continued},
       {:excoveralls, "~> 0.18.5", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.40.5", only: :dev},
