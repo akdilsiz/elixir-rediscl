@@ -58,7 +58,8 @@ defmodule Rediscl.Work do
         {:noreply, %{state | conn: conn}}
 
       {:error, reason} ->
-        :logger.warning("Rediscl could not connect: ~p", [reason])
+        # OTP 22 accepts only a charlist format here.
+        :logger.warning(~c"Rediscl could not connect: ~p", [reason])
         {:noreply, state}
     end
   end
