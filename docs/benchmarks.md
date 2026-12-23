@@ -4,7 +4,7 @@
 
 How long until every distinct pool worker answers `PING`? These timings
 include sequential verification. They are not request p99, throughput or
-a recommended pool size. Rediscl still defaults to 15 workers + 2 overflow.
+a recommended pool size. Rediscl defaults to 17 workers without overflow.
 
 ## Paced startup: 1,024 to 32,768 workers
 
@@ -65,8 +65,8 @@ config :rediscl, pool_startup: [batch_size: 16, interval_ms: 10]
 
 Omit `:pool_startup` or set it to `:disabled` to keep the original startup
 path. The option does not change the pool size or overflow limit. The
-15 default workers fit in one batch of 16, so this example adds no delay
-unless the configured base pool is larger.
+17 default workers need two batches of 16, so this example adds one pause
+(10 ms). A base pool of 16 or fewer adds no delay.
 
 Startup stays synchronous. A pause occurs before workers 17, 33 and so on,
 never after the last worker. A pool of 33 adds two scheduled pauses (20 ms);

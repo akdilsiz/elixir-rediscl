@@ -89,7 +89,7 @@ on average, including 20.47 s of scheduled pauses and sequential checks.
 
 This was the largest pool tested, not a throughput measurement or a
 recommended pool size. The benchmark uses its own pacing harness.
-Rediscl still defaults to 15 workers plus 2 overflow workers.
+Without pool settings, Rediscl starts 17 fixed workers and no overflow workers.
 
 [Method and results](docs/benchmarks.md) · [Benchmark scripts](docs/benchmarks/)
 
@@ -105,10 +105,10 @@ Rediscl before the application starts:
 config :rediscl, pool_startup: [batch_size: 16, interval_ms: 10]
 ```
 
-This pauses for 10 ms before workers 17, 33 and so on. It adds no delay to
-an initial pool of 15 workers. Overflow and individual replacements are not
-paced. Omit the option or use `:disabled` (the default) to start without
-pauses. See [startup behavior and limits](docs/benchmarks.md#optional-pacing-in-the-application-pool).
+This pauses for 10 ms before workers 17, 33 and so on. The default pool of
+17 workers therefore gets one 10 ms pause. Overflow and individual
+replacements are not paced. Omit the option or use `:disabled` (the default)
+to start without pauses. See [startup behavior and limits](docs/benchmarks.md#optional-pacing-in-the-application-pool).
 
 ## Configuration
 
@@ -118,7 +118,8 @@ config :rediscl,
     host: {127, 0, 0, 1},
     port: 6379,
     database: 0,
-    pool: 15,
+    pool: 17,
+    pool_max_overflow: 0,
     timeout: 15_000
 
 # With password
@@ -127,15 +128,52 @@ config :rediscl,
     port: 6379,
     password: "<password>",
     database: 0,
-    pool: 15,
+    pool: 17,
+    pool_max_overflow: 0,
     timeout: 15_000
 ```
+
+These pool values are the defaults when both are omitted. If only one is set,
+the other uses its earlier default: `pool: 15` or `pool_max_overflow: 2`.
+Overflow workers open a connection on demand, and a returned connection is
+closed while overflow is in use and no caller waits. Prefer a larger `pool`
+for steady load. Pool settings are read at compile time, so recompile Rediscl
+after changing them.
 
 If do you are using json library?
 ```elixir
 config :rediscl,
   json_library: Jason
 ```
+
+### Choosing a pool size
+
+Each connection serves one call at a time, so `pool` divided by the network
+round-trip time is roughly the upper limit for single commands per second.
+With `pool_max_overflow: 0`, start with:
+
+| `pool` | Use it for |
+|---:|---|
+| 17 | A server on the same host, or few concurrent callers |
+| 64 | Moderate concurrency over a network |
+| 256 | High concurrency over a network |
+
+In a local test with 256 concurrent callers, single `GET` calls per second were:
+
+| `pool` | No added delay | 1 ms simulated round trip |
+|---:|---:|---:|
+| 17 | 141,985 | 15,967 |
+| 64 | 122,236 | 60,498 |
+| 256 | 126,304 | 118,103 |
+
+Pools of 1,024 to 8,192 connections were not meaningfully faster. With 17
+callers, pool size made no consistent difference. These are medians of six samples from a
+development build with Valkey 8.1.6, OTP 27.2.2, eredis 1.7.1 and Poolboy 1.5.2.
+Measure with your own workload.
+
+Every application instance opens its whole pool at startup. Keep `pool` times
+the number of instances below the server's `maxclients`, with room for other
+clients and rolling deployments.
 
 ## Examples
 

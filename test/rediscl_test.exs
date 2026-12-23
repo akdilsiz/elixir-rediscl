@@ -167,6 +167,55 @@ defmodule RedisclTest do
     run_pool_probe!(child)
   end
 
+  test "pool defaults to 17 fixed workers and keeps partial settings unchanged" do
+    source = Path.expand("../lib/rediscl.ex", __DIR__)
+
+    # Compile in a separate VM. This VM's pool must keep its own settings.
+    child = ~S"""
+    import ExUnit.Assertions
+
+    [source] = System.argv()
+    assert :code.which(Rediscl) == :non_existing
+
+    defmodule Rediscl.Superv do
+      def start_link(conf), do: {:ok, conf}
+    end
+
+    for {settings, size, max_overflow} <- [
+          {[], 17, 0},
+          {[pool: 15], 15, 2},
+          {[pool: 5], 5, 2},
+          {[pool_max_overflow: 5], 15, 5},
+          {[pool: 5, pool_max_overflow: 0], 5, 0},
+          {[pool: 15, pool_max_overflow: 2], 15, 2}
+        ] do
+      for key <- [:pool, :pool_max_overflow], do: Application.delete_env(:rediscl, key)
+      Application.put_all_env(rediscl: settings)
+      Code.compile_file(source)
+
+      assert {:ok, conf} = Rediscl.start(:normal, [])
+
+      assert conf == [
+               name: {:local, Rediscl},
+               worker_module: Rediscl.Work,
+               size: size,
+               max_overflow: max_overflow
+             ]
+    end
+    """
+
+    env = Enum.map(~w(ELIXIR_ERL_OPTIONS ERL_AFLAGS ERL_FLAGS ERL_LIBS ERL_ZFLAGS), &{&1, nil})
+
+    {output, status} =
+      System.cmd("elixir", ["--erl", "+S 2:2 +SDcpu 1 +SDio 1", "-e", child, "--", source],
+        cd: System.tmp_dir!(),
+        env: env,
+        stderr_to_stdout: true
+      )
+
+    assert status == 0, "isolated pool default contract failed (exit #{status}):\n#{output}"
+  end
+
   test "pool startup validates options only for Work and preserves the default child" do
     conf = [worker_module: Work, size: 3, max_overflow: 1]
     other_conf = Keyword.put(conf, :worker_module, __MODULE__)
