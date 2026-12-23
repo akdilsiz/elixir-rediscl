@@ -1,9 +1,8 @@
 defmodule StartupEvidence do
   # Startup only. Observe transport return categories, never print args, socket
-  # handles, PID identities, or gen_server state. Product/driver are unchanged.
+  # handles, PID identities, or gen_server state.
   @mfa {:gen_tcp, :connect, 4}
-  @driver {:eredis_client, :connect, 1}
-  @reconnect {:eredis_client, :maybe_reconnect, 2}
+  @driver {Rediscl.Work, :connect, 1}
   @window_ms 1_000
   def now, do: System.monotonic_time(:millisecond)
   def stamp, do: System.monotonic_time(:nanosecond)
@@ -31,7 +30,7 @@ defmodule StartupEvidence do
 
   def start(socket, size) do
     Code.ensure_loaded!(:gen_tcp)
-    Code.ensure_loaded!(:eredis_client)
+    Code.ensure_loaded!(Rediscl.Work)
     epoch = stamp()
     listener(socket, "idle", epoch)
     epoch = stamp()
@@ -57,8 +56,6 @@ defmodule StartupEvidence do
           driver_attempts: %{},
           driver_ok: MapSet.new(),
           driver_error: false,
-          lost: %{},
-          retries_started: 0,
           first_error: false,
           samplers: []
         })
@@ -66,16 +63,6 @@ defmodule StartupEvidence do
 
     1 = :erlang.trace_pattern(@mfa, [{:_, [], [{:return_trace}]}], [:local])
     1 = :erlang.trace_pattern(@driver, [{:_, [], [{:return_trace}]}], [:local])
-
-    1 =
-      :erlang.trace_pattern(
-        @reconnect,
-        [
-          {[:"$1", :_], [{:is_atom, :"$1"}], [{:message, :"$1"}]},
-          {:_, [], [{:message, :other}]}
-        ],
-        [:local]
-      )
 
     :erlang.trace(:new, true, [:call, :arity, :monotonic_timestamp, {:tracer, tracer}])
     {tracer, token, deadline, epoch}
@@ -140,20 +127,6 @@ defmodule StartupEvidence do
 
         loop(st)
 
-      {:trace_ts, _pid, :call, @reconnect, :retry, _time} ->
-        loop(%{st | retries_started: st.retries_started + 1})
-
-      {:trace_ts, pid, :call, @reconnect, reason, _time} ->
-        first = map_size(st.lost) == 0
-
-        st = %{
-          st
-          | lost: Map.update(st.lost, reason, 1, &(&1 + 1)),
-            driver_ok: MapSet.delete(st.driver_ok, pid)
-        }
-
-        loop(if first, do: sample(st, "first_driver_socket_loss"), else: st)
-
       {:trace_ts, pid, :call, @driver, started} ->
         loop(%{st | driver_pending: Map.put(st.driver_pending, pid, started)})
 
@@ -164,8 +137,6 @@ defmodule StartupEvidence do
         category =
           case result do
             {:ok, _state} -> :ok
-            {:error, {group, reason}} when is_atom(group) and is_atom(reason) -> {group, reason}
-            {:error, {group, _}} when is_atom(group) -> {group, :other}
             {:error, reason} when is_atom(reason) -> reason
             _ -> :other
           end
@@ -232,7 +203,7 @@ defmodule StartupEvidence do
         retries = for {i, _, _, k} <- driver, i > 1, do: k
 
         IO.puts(
-          "EREDIS TRACE: first=#{inspect(Enum.frequencies(first))} natural_reconnect=#{inspect(Enum.frequencies(retries))} distinct_ready=#{MapSet.size(st.driver_ok)} pending=#{map_size(st.driver_pending)} socket_loss=#{inspect(st.lost)} reconnect_handler=#{st.retries_started}"
+          "DRIVER TRACE: first=#{inspect(Enum.frequencies(first))} reconnect=#{inspect(Enum.frequencies(retries))} distinct_ready=#{MapSet.size(st.driver_ok)} pending=#{map_size(st.driver_pending)}"
         )
 
         send(st.parent, {:socket_trace_done, st.token, MapSet.size(st.driver_ok)})
@@ -252,7 +223,6 @@ defmodule StartupEvidence do
     :erlang.trace(:all, false, [:call])
     1 = :erlang.trace_pattern(@mfa, false, [:local])
     1 = :erlang.trace_pattern(@driver, false, [:local])
-    1 = :erlang.trace_pattern(@reconnect, false, [:local])
     ref = :erlang.trace_delivered(:all)
 
     receive do

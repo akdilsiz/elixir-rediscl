@@ -20,10 +20,14 @@ flock -n 9 || { echo 'Another benchmark is running'; exit 2; }
 out=$(mktemp -d "$output/run.XXXXXX")
 printf 'Evidence: %s\n' "$out"
 net=$(readlink /proc/self/ns/net); pid=$(readlink /proc/self/ns/pid)
-(cd "$root"; sha256sum lib/rediscl/work.ex mix.lock) > "$out/inputs.sha256"
+sources=(mix.lock)
+for f in resp2/encoder resp2/simple_replies resp2 driver connection/owner work; do
+  sources+=("lib/rediscl/$f.ex")
+done
+(cd "$root"; sha256sum "${sources[@]}") > "$out/inputs.sha256"
 (cd "$here"; sha256sum launch.sh run.sh bench.exs startup.exs) > "$out/scripts.sha256"
 binds=()
-for f in eredis-1.7.1.tar poolboy-1.5.2.tar jason-1.4.5.tar; do
+for f in poolboy_continued-1.6.1.tar; do
   [[ -f $BENCH_ARCHIVES/$f && ! -L $BENCH_ARCHIVES/$f ]]
   binds+=(--ro-bind "$BENCH_ARCHIVES/$f" "/harness/$f")
 done
@@ -31,7 +35,7 @@ for f in run.sh bench.exs startup.exs; do
   [[ -f $here/$f && ! -L $here/$f ]]
   binds+=(--ro-bind "$here/$f" "/harness/$f")
 done
-for f in lib/rediscl/work.ex mix.lock; do
+for f in "${sources[@]}"; do
   [[ -f $root/$f && ! -L $root/$f ]]
   binds+=(--ro-bind "$root/$f" "/source/$f")
 done

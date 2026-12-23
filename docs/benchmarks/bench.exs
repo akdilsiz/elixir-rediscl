@@ -17,7 +17,10 @@ for {key, value} <- [
   Application.put_env(:rediscl, key, value)
 end
 
-Code.compile_file("/source/lib/rediscl/work.ex")
+# Compile only the pool worker and its driver, with the settings above.
+for file <- ~w(resp2/encoder resp2/simple_replies resp2 driver connection/owner work) do
+  Code.compile_file("/source/lib/rediscl/#{file}.ex")
+end
 
 defmodule PoolStartup do
   defmodule Worker do
@@ -79,22 +82,19 @@ defmodule PoolStartup do
   end
 
   def counter(conn, field) do
-    {:ok, text} = :eredis.q(conn, ["INFO"], 1_000)
+    {:ok, text} = query(conn, ["INFO"])
     [_, digits] = Regex.run(~r/^#{field}:([0-9]+)\r?$/m, text)
     String.to_integer(digits)
   end
+
+  def query(conn, command), do: Rediscl.Driver.query(conn, command, deadline(1_000))
+  def deadline(ms), do: System.monotonic_time(:millisecond) + ms
 end
 
-{:ok, c} =
-  :eredis.start_link(
-    host: {:local, to_charlist(socket)},
-    port: 0,
-    database: 0,
-    connect_timeout: 150
-  )
+{:ok, c} = Rediscl.Driver.start_link({:local, socket}, PoolStartup.deadline(150))
 
 try do
-  {:ok, "preserved"} = :eredis.q(c, ["GET", sentinel])
+  {:ok, "preserved"} = PoolStartup.query(c, ["GET", sentinel])
   1 = PoolStartup.counter(c, "connected_clients")
   base = PoolStartup.counter(c, "total_connections_received")
   rejected = PoolStartup.counter(c, "rejected_connections")
@@ -119,7 +119,7 @@ try do
     unless Process.get(:trace_flushed), do: flush.()
   end
 
-  {:ok, "preserved"} = :eredis.q(c, ["GET", sentinel])
+  {:ok, "preserved"} = PoolStartup.query(c, ["GET", sentinel])
 after
-  GenServer.stop(c)
+  Rediscl.Driver.close(c)
 end
