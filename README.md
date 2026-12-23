@@ -76,7 +76,7 @@ by adding `rediscl` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 1.3.0"}
+    {:rediscl, "~> 1.4.0"}
   ]
 end
 ```
