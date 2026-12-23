@@ -13,7 +13,6 @@ jobs:
       - run: mix deps.get --only test
       - run: MIX_ENV=test mix deps.compile
       - run: mix coveralls.circle
-      - run: bash <(curl -s https://codecov.io/bash)
 
 
   prepare-otp22-dependencies:
