@@ -1,6 +1,6 @@
 defmodule Rediscl.Query do
   @moduledoc """
-  Commands for standalone Redis and Valkey servers.
+  Commands for standalone Valkey and Redis servers.
 
   ## Options
 

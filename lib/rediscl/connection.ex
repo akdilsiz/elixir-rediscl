@@ -1,6 +1,6 @@
 defmodule Rediscl.Connection do
   @moduledoc """
-  Provides a caller-bound Redis connection outside the shared pool.
+  Provides a caller-bound Valkey or Redis connection outside the shared pool.
 
   Use it when a connection's own state matters, such as its client name. It is
   off by default. Set the number of scopes that can be open at once:
