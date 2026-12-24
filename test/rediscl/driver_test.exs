@@ -265,6 +265,22 @@ defmodule Rediscl.DriverTest do
     assert_no_connection(listener)
   end
 
+  test "keeps one connection working beyond the deliveries of one arm" do
+    {driver, peer, listener} = open_connection()
+    down = Process.monitor(driver)
+
+    for n <- 1..250 do
+      call = command(driver, ["INCR", "counter"])
+      expect_wire(peer, @incr)
+      assert :ok = :gen_tcp.send(peer, ":#{n}\r\n")
+      expect_result(call, {:ok, {:integer, n}})
+    end
+
+    assert :ok = :gen_tcp.close(peer)
+    assert_receive {:DOWN, ^down, :process, ^driver, :normal}, @wait
+    assert_no_connection(listener)
+  end
+
   test "retires an idle connection on an unsolicited reply without a command" do
     {driver, peer, listener} = open_connection()
     down = Process.monitor(driver)
@@ -459,14 +475,40 @@ defmodule Rediscl.DriverTest do
   end
 
   describe "GenServer callbacks with controlled socket state" do
-    test "rejects a command on a closed local socket before any write" do
-      {state, peer} = callback_connection()
-      assert :ok = :gen_tcp.close(state.socket)
-      assert {:error, :closed} = :gen_tcp.recv(peer, 0, @wait)
-      event = {:command, ["INCR", "counter"], deadline()}
+    test "never reports success for a command on a closed local socket" do
+      for {value, reason} <- [{"1", :outcome_unknown}, {:binary.copy("x", 8_192), :closed}] do
+        {state, peer} = callback_connection()
+        assert :ok = :gen_tcp.close(state.socket)
+        assert {:error, :closed} = :gen_tcp.recv(peer, 0, @wait)
+        event = {:command, ["SET", "alpha", value], deadline()}
 
-      assert {:stop, :normal, {:error, :closed}, ^state} =
-               Driver.handle_call(event, {self(), make_ref()}, state)
+        assert {:stop, :normal, {:error, ^reason}, ^state} =
+                 Driver.handle_call(event, {self(), make_ref()}, state)
+      end
+    end
+
+    test "limits the time of a large write only" do
+      test = self()
+
+      for size <- [1, 8_192] do
+        {state, peer} = callback_connection()
+
+        send = fn socket, _data ->
+          send(test, {:send_timeout, :inet.getopts(socket, [:send_timeout])})
+          {:error, :timeout}
+        end
+
+        state = %{state | send: send}
+        event = {:command, ["SET", "alpha", :binary.copy("x", size)], deadline()}
+
+        assert {:stop, :normal, {:error, :outcome_unknown}, ^state} =
+                 Driver.handle_call(event, {self(), make_ref()}, state)
+
+        assert_received {:send_timeout, {:ok, [send_timeout: timeout]}}
+        if size == 1, do: assert(timeout == :infinity), else: assert(timeout in 1..@wait)
+        assert :ok = Driver.terminate(:normal, state)
+        assert :ok = :gen_tcp.close(peer)
+      end
     end
 
     test "does not send a queued command from a caller that already exited" do
@@ -505,49 +547,60 @@ defmodule Rediscl.DriverTest do
       assert :ok = :gen_tcp.close(peer)
     end
 
-    test "takes a second fragment without rearming when two deliveries are allowed" do
-      {state, peer} = callback_connection()
-      %{socket: socket} = state = %{state | single_window: 2}
+    test "takes a fragmented reply in single deliveries and then watches the idle socket" do
+      {%{socket: socket} = state, peer} = callback_connection()
+      assert :ok = :inet.setopts(socket, active: 100)
       tag = make_ref()
       call = {:command, ["GET", "alpha"], deadline()}
       assert {:noreply, pending} = Driver.handle_call(call, {self(), tag}, state)
       expect_wire(peer, @get)
 
-      assert :ok = :gen_tcp.send(peer, "$5\r\n")
-      assert_receive {:tcp, ^socket, "$5\r\n" = first}, @wait
-      assert {:noreply, partial} = Driver.handle_info({:tcp, socket, first}, pending)
-      refute_received {^tag, _}
+      partial =
+        for fragment <- ["$5\r\n", "val"], reduce: pending do
+          current ->
+            assert :ok = :gen_tcp.send(peer, fragment)
+            assert_receive {:tcp, ^socket, ^fragment} = event, @wait
+            assert {:noreply, next} = Driver.handle_info(event, current)
+            assert :inet.getopts(socket, [:active]) == {:ok, [active: :once]}
+            refute_received {^tag, _}
+            next
+        end
 
-      assert :ok = :gen_tcp.send(peer, "value\r\n")
-      assert_receive {:tcp, ^socket, "value\r\n" = second}, @wait
-      assert_receive {:tcp_passive, ^socket}, @wait
-      assert {:noreply, idle} = Driver.handle_info({:tcp, socket, second}, partial)
+      assert :ok = :gen_tcp.send(peer, "ue\r\n")
+      assert_receive {:tcp, ^socket, "ue\r\n"} = event, @wait
+      assert {:noreply, %{request: nil} = idle} = Driver.handle_info(event, partial)
       assert_received {^tag, {:ok, {:bulk, "value"}}}
-      assert idle.request == nil
+      assert :inet.getopts(socket, [:active]) == {:ok, [active: 100]}
 
-      # A late passive notice must not change the idle connection.
-      assert Driver.handle_info({:tcp_passive, socket}, idle) == {:noreply, idle}
-      assert :ok = Driver.terminate(:normal, idle)
       assert :ok = :gen_tcp.close(peer)
+      assert_receive {:tcp_closed, ^socket} = closed, @wait
+      assert {:stop, :normal, ^idle} = Driver.handle_info(closed, idle)
+      assert :ok = Driver.terminate(:normal, idle)
     end
 
-    test "still watches the idle socket after a complete first delivery" do
-      {state, peer} = callback_connection()
-      %{socket: socket} = state = %{state | single_window: 2}
+    test "arms the socket again when its deliveries are used up" do
+      {%{socket: socket} = state, peer} = callback_connection()
+      assert :ok = :inet.setopts(socket, active: 1)
       tag = make_ref()
       call = {:command, ["INCR", "counter"], deadline()}
       assert {:noreply, pending} = Driver.handle_call(call, {self(), tag}, state)
       expect_wire(peer, @incr)
 
       assert :ok = :gen_tcp.send(peer, ":2\r\n")
-      assert_receive {:tcp, ^socket, ":2\r\n" = reply}, @wait
-      assert {:noreply, idle} = Driver.handle_info({:tcp, socket, reply}, pending)
+      assert_receive {:tcp, ^socket, ":2\r\n"} = reply, @wait
+      assert_receive {:tcp_passive, ^socket} = passive, @wait
+      assert {:noreply, idle} = Driver.handle_info(reply, pending)
       assert_received {^tag, {:ok, {:integer, 2}}}
+      assert :inet.getopts(socket, [:active]) == {:ok, [active: false]}
 
-      assert :ok = :gen_tcp.close(peer)
-      assert_receive {:tcp_closed, ^socket} = closed, @wait
-      assert {:stop, :normal, ^idle} = Driver.handle_info(closed, idle)
+      assert Driver.handle_info({:tcp_passive, peer}, idle) == {:noreply, idle}
+      assert :inet.getopts(socket, [:active]) == {:ok, [active: false]}
+      assert Driver.handle_info(passive, idle) == {:noreply, idle}
+      assert :inet.getopts(socket, [:active]) == {:ok, [active: 100]}
+
       assert :ok = Driver.terminate(:normal, idle)
+      assert Driver.handle_info(passive, idle) == {:stop, :normal, idle}
+      assert :ok = :gen_tcp.close(peer)
     end
 
     test "discards an otherwise valid reply once a pending request has expired" do
@@ -677,10 +730,11 @@ defmodule Rediscl.DriverTest do
     end
 
     test "never delivers a parsed reply after the deadline or after a late rearm" do
-      for {ticks, active} <- [{[100, 110], false}, {[100, 105, 110], :once}] do
+      for {ticks, active} <- [{[100, 110], false}, {[100, 105, 110], 100}] do
         {state, peer} = callback_connection()
         {clock, tick} = scripted_clock(ticks)
         {pending, tag} = pending_callback(%{state | now: clock}, 110)
+        pending = put_in(pending.request[:single], true)
 
         assert {:stop, :normal, ^pending} =
                  Driver.handle_info({:tcp, pending.socket, ":8\r\n"}, pending)

@@ -19,8 +19,10 @@ defmodule Rediscl.Driver do
 
   @max_timeout 4_294_967_295
   @request_modes [:command, :query, :query_pipe]
-  # Only the verified OTP22 build can extend numeric credit to query pipelines.
-  @pipeline_window if(System.otp_release() == "22", do: 2, else: :once)
+  # Small replies share one arm. A larger reply switches to single deliveries.
+  @deliveries 100
+  # A smaller write cannot block on an empty driver queue, so it needs no timeout.
+  @small_write 8_192
 
   # Connect in the owner process after linking so failed connects stop normally.
   # Only :owner_connect resolves host names and enables TCP keepalive.
@@ -118,7 +120,6 @@ defmodule Rediscl.Driver do
       owner_ref: Process.monitor(owner),
       socket: nil,
       request: nil,
-      single_window: :once,
       now: fn -> System.monotonic_time(:millisecond) end,
       connect: &:gen_tcp.connect/4,
       send: &:gen_tcp.send/2
@@ -164,7 +165,7 @@ defmodule Rediscl.Driver do
             {:stop, :normal, {:error, :deadline_exceeded}, connected}
 
           arm(socket) == :ok ->
-            {:reply, :ok, %{connected | single_window: single_window(socket, endpoint)}}
+            {:reply, :ok, connected}
 
           true ->
             {:stop, :normal, {:error, :connection_failed}, connected}
@@ -232,8 +233,9 @@ defmodule Rediscl.Driver do
   def handle_info({:tcp_closed, socket}, %{socket: socket} = state), do: {:stop, :normal, state}
   def handle_info({:tcp_error, socket, _}, %{socket: socket} = state), do: {:stop, :normal, state}
 
-  # A delayed passive notification may follow a newer arm. Never grant credit here.
-  def handle_info({:tcp_passive, _socket}, state), do: {:noreply, state}
+  def handle_info({:tcp_passive, socket}, %{socket: socket} = state) do
+    if arm(socket) == :ok, do: {:noreply, state}, else: {:stop, :normal, state}
+  end
 
   def handle_info({:DOWN, ref, :process, owner, _}, %{owner: owner, owner_ref: ref} = state),
     do: {:stop, :normal, state}
@@ -330,44 +332,27 @@ defmodule Rediscl.Driver do
     end
   end
 
-  # Only the verified classic TCP driver gets a second delivery. Keep local
-  # sockets, other backends and unverified runtimes on the one-shot path.
-  defp single_window(_socket, {:local, _}), do: :once
-
-  defp single_window(socket, _endpoint) do
-    if is_port(socket) and Port.info(socket, :name) == {:name, ~c"tcp_inet"} and
-         :erlang.system_info(:otp_release) in [~c"22", ~c"23"] do
-      2
-    else
-      :once
-    end
-  end
-
-  defp request_window(%{single_window: 2}, :query_pipe), do: @pipeline_window
-  defp request_window(%{single_window: window}, _), do: window
-
   # A complete, immutable initial state: no socket, request, or reply bytes.
   # Fragment parsing returns a new value local to the pending request.
   @query_parser RESP2.new_query()
 
   # Work owns its Driver. A single query starts with one request record instead
   # of building and merging a parser map per call. Never reuse the owner ref.
-  defp track_caller(owner, {owner, _} = from, deadline, :query, window) do
+  defp track_caller(owner, {owner, _} = from, deadline, :query) do
     %{
       ref: make_ref(),
       owner_call: true,
       from: from,
       deadline: deadline,
-      parser: @query_parser,
-      first_delivery: window == 2
+      parser: @query_parser
     }
   end
 
-  defp track_caller(owner, {owner, _} = from, deadline, _, _) do
+  defp track_caller(owner, {owner, _} = from, deadline, _) do
     %{ref: make_ref(), owner_call: true, from: from, deadline: deadline}
   end
 
-  defp track_caller(_, {caller, _} = from, deadline, _, _) do
+  defp track_caller(_, {caller, _} = from, deadline, _) do
     %{ref: Process.monitor(caller), from: from, deadline: deadline}
   end
 
@@ -375,8 +360,7 @@ defmodule Rediscl.Driver do
   defp release_caller(%{ref: ref}), do: Process.demonitor(ref, [:flush])
 
   defp prepare_send(state, {caller, _} = from, data, deadline, count, mode) do
-    window = request_window(state, mode)
-    tracking = track_caller(state.owner, from, deadline, mode, window)
+    tracking = track_caller(state.owner, from, deadline, mode)
     timeout = remaining(state, deadline)
 
     cond do
@@ -384,7 +368,7 @@ defmodule Rediscl.Driver do
         release_caller(tracking)
         {:reply, {:error, :deadline_exceeded}, state}
 
-      not ready_to_send?(state.socket, timeout, window) ->
+      not ready_to_send?(state.socket, data, timeout) ->
         {:stop, :normal, {:error, :closed}, state}
 
       not Process.alive?(state.owner) or (caller != state.owner and not Process.alive?(caller)) ->
@@ -401,7 +385,7 @@ defmodule Rediscl.Driver do
             request =
               case tracking do
                 %{parser: _} -> tracking
-                _ -> Map.merge(tracking, decoder(count, window, mode))
+                _ -> Map.merge(tracking, decoder(count, mode))
               end
 
             pending = %{state | request: schedule(state, request)}
@@ -413,30 +397,23 @@ defmodule Rediscl.Driver do
     end
   end
 
-  # A call can precede an idle socket event in the mailbox. Check both the
-  # passive socket and delivered events before writing. RESP2 cannot identify
-  # unsolicited bytes that arrive after this check as belonging to an old call.
-  # Passive mode resets any unused numeric credit before the next write.
-  defp ready_to_send?(socket, timeout, window) do
-    with :ok <- :inet.setopts(socket, active: false, send_timeout: timeout),
-         {:error, :timeout} <- :gen_tcp.recv(socket, 0, 0),
-         :ok <- :inet.setopts(socket, active: window) do
-      receive do
-        {:tcp, ^socket, _} -> false
-        {:tcp_closed, ^socket} -> false
-        {:tcp_error, ^socket, _} -> false
-      after
-        0 -> true
-      end
-    else
-      _ -> false
+  # A call can precede an idle socket event in the mailbox. Bytes that arrive
+  # after this check cannot be told apart from the reply in RESP2.
+  defp ready_to_send?(socket, data, timeout) do
+    receive do
+      {:tcp, ^socket, _} -> false
+      {:tcp_closed, ^socket} -> false
+      {:tcp_error, ^socket, _} -> false
+    after
+      0 ->
+        IO.iodata_length(data) < @small_write or
+          :inet.setopts(socket, send_timeout: timeout) == :ok
     end
   end
 
-  defp decoder(count, 2, mode), do: Map.put(decoder(count, :once, mode), :first_delivery, true)
-  defp decoder(nil, :once, :command), do: %{parser: RESP2.new()}
-  defp decoder(nil, :once, :query), do: %{parser: @query_parser}
-  defp decoder(count, :once, :query_pipe), do: %{parser: @query_parser, left: count, replies: []}
+  defp decoder(nil, :command), do: %{parser: RESP2.new()}
+  defp decoder(nil, :query), do: %{parser: @query_parser}
+  defp decoder(count, :query_pipe), do: %{parser: @query_parser, left: count, replies: []}
 
   defp decode(%{left: count, replies: []} = request, <<?+, _::binary>> = chunk) when count > 1 do
     case SimpleReplies.decode(chunk, count) do
@@ -473,15 +450,10 @@ defmodule Rediscl.Driver do
     end
   end
 
-  # The second TCP message is already authorized, even if it is still in
-  # transit. Every subsequent fragment returns to one-shot delivery.
-  defp receive_result({:more, %{first_delivery: true} = request}, state) do
-    {:noreply, %{state | request: Map.delete(request, :first_delivery)}}
-  end
-
+  # Single deliveries let the runtime read a large reply in bigger pieces.
   defp receive_result({:more, request}, state) do
-    case arm(state.socket) do
-      :ok -> {:noreply, %{state | request: request}}
+    case :inet.setopts(state.socket, active: :once) do
+      :ok -> {:noreply, %{state | request: Map.put(request, :single, true)}}
       _ -> {:stop, :normal, state}
     end
   end
@@ -511,11 +483,10 @@ defmodule Rediscl.Driver do
     GenServer.reply(request.from, result)
   end
 
-  # On a complete first reply the second delivery already watches the idle socket.
-  defp arm_idle(_, %{first_delivery: true}), do: :ok
-  defp arm_idle(socket, _), do: arm(socket)
+  defp arm_idle(socket, %{single: true}), do: arm(socket)
+  defp arm_idle(_, _), do: :ok
 
-  defp arm(socket), do: :inet.setopts(socket, active: :once)
+  defp arm(socket), do: :inet.setopts(socket, active: @deliveries)
 
   defp schedule(state, request) do
     timeout = remaining(state, request.deadline)
