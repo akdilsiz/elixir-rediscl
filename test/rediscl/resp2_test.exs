@@ -110,11 +110,15 @@ defmodule Rediscl.RESP2Test do
           ":-\r\n",
           ": 1\r\n",
           ":1.0\r\n",
+          ":1\n",
+          ":1\rX",
           "$\r\n",
           "$+1\r\n",
           "$-0\r\n",
           "$-2\r\n",
           "$-10\r\n",
+          "$1\n",
+          "$1\rX",
           "$1\r\nx\n",
           "$1\r\nx\rX",
           "*\r\n",
@@ -124,6 +128,18 @@ defmodule Rediscl.RESP2Test do
           "*1\r\n?"
         ] do
       assert RESP2.feed(RESP2.new(), wire) == {:error, :invalid_frame}
+    end
+  end
+
+  test "keeps the original integer text for pool queries" do
+    for text <- ["0", "+007", "-12"], split <- 1..(byte_size(text) + 2) do
+      <<first::binary-size(split), rest::binary>> = ":" <> text <> "\r\n"
+      assert {:more, state} = RESP2.feed(RESP2.new_query(), first)
+      assert RESP2.feed(state, rest) == {:ok, {:bulk, text}, ""}
+    end
+
+    for wire <- [":\r\n", ":+\r\n", ":-\r\n", ":1x\r\n", ":9223372036854775808\r\n"] do
+      assert RESP2.feed(RESP2.new_query(), wire) == {:error, :invalid_frame}
     end
   end
 
@@ -222,6 +238,8 @@ defmodule Rediscl.RESP2Test do
     assert decoded("+a\r\n", max_frame_bytes: 5) == {:ok, {:simple, "a"}, ""}
     assert decoded("+ab\r\n", max_frame_bytes: 5) == {:ok, {:simple, "ab"}, ""}
     assert decoded("+abc", max_frame_bytes: 5) == {:error, :limit_exceeded}
+    assert decoded("+", max_frame_bytes: 2) == {:error, :limit_exceeded}
+    assert decoded(":", max_frame_bytes: 3) == {:error, :limit_exceeded}
 
     reply = "*2\r\n$3\r\nabc\r\n+\r\n"
     tail = ":1234567890123456\r\n" <> :binary.copy("+OK\r\n", 20)

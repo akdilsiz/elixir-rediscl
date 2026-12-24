@@ -3,6 +3,7 @@ defmodule Rediscl.QueryTest do
   doctest Rediscl
 
   alias Jason.DecodeError
+  alias Rediscl.Driver
   alias Rediscl.Error.InvalidResponseError
   alias Rediscl.Query
   alias Rediscl.Query.Pipe
@@ -267,7 +268,7 @@ defmodule Rediscl.QueryTest do
     try do
       assert %{conn: client} = :sys.get_state(worker)
       monitor = Process.monitor(client)
-      assert :ok = :eredis.stop(client)
+      assert :ok = Driver.close(client)
       assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
 
       deadline = System.monotonic_time(:millisecond) + 5_000
@@ -1406,6 +1407,163 @@ defmodule Rediscl.QueryTest do
     {:ok, "OK"} =
       Query.pset_ex(key(%{key: :psetex}), 1000, "value", [{:jsonable, true}, {:encode_key, true}])
   end
+
+  test "every set method stores the exact bytes of each value type" do
+    bytes = for n <- 0..255, into: <<>>, do: <<n>>
+    big = 123_456_789_012_345_678_901_234_567_890
+
+    values = [
+      {"text", "text"},
+      {bytes, bytes},
+      {:binary.copy(bytes, 1_024), :binary.copy(bytes, 1_024)},
+      {-42, "-42"},
+      {big, "123456789012345678901234567890"},
+      {1.5, "1.5"},
+      {:value, "value"},
+      {["a", [?b], "c"], "abc"}
+    ]
+
+    for {name, write} <- set_methods(), {{value, stored}, index} <- Enum.with_index(values) do
+      owned = key("set-types:#{name}:#{index}")
+      assert write.(owned, value, []) == set_reply(name, stored)
+      assert Query.get(owned) == {:ok, stored}
+    end
+  end
+
+  test "set methods store an empty value, except SETRANGE on a missing key" do
+    for {name, write} <- set_methods() do
+      owned = key("set-empty:#{name}")
+      assert write.(owned, "", []) == set_reply(name, "")
+      expected = if name == :set_range, do: {:error, :undefined}, else: {:ok, ""}
+      assert Query.get(owned) == expected
+    end
+  end
+
+  test "every set method stores a map as JSON under its encoded key" do
+    value = %{"id" => 7}
+    json = Jason.encode!(value)
+
+    for {name, write} <- set_methods() do
+      owned = key(%{"set-json" => name})
+      assert write.(owned, value, jsonable: true, encode_key: true) == set_reply(name, json)
+      assert Query.get(Jason.encode!(owned), json_response: true) == {:ok, value}
+    end
+  end
+
+  test "set methods keep or drop an existing lifetime as documented" do
+    for {name, write} <- set_methods() do
+      owned = key("set-lifetime:#{name}")
+      assert Query.set_ex(owned, 600, "original") == {:ok, "OK"}
+      write.(owned, "replaced", [])
+      assert {:ok, ttl} = Query.ttl(owned)
+
+      case name do
+        name when name in [:set, :get_set, :mset] -> assert ttl == "-1"
+        name when name in [:set_ex, :pset_ex] -> assert String.to_integer(ttl) in 1..60
+        _ -> assert String.to_integer(ttl) in 61..600
+      end
+
+      kept? = name in [:set_nx, :mset_nx]
+      assert Query.get(owned) == {:ok, if(kept?, do: "original", else: "replaced")}
+    end
+  end
+
+  test "set methods replace, skip or reject a key that holds a set" do
+    for {name, write} <- set_methods() do
+      owned = key("set-other-type:#{name}")
+      assert Query.sadd(owned, "member") == {:ok, "1"}
+      reply = write.(owned, "replaced", [])
+
+      cond do
+        name in [:set, :set_ex, :pset_ex, :mset] ->
+          assert reply == {:ok, "OK"}
+          assert Query.get(owned) == {:ok, "replaced"}
+
+        name in [:set_nx, :mset_nx] ->
+          assert reply == {:ok, "0"}
+          assert Query.smembers(owned) == {:ok, ["member"]}
+
+        true ->
+          assert {:error, "WRONGTYPE " <> _} = reply
+          assert Query.smembers(owned) == {:ok, ["member"]}
+      end
+    end
+  end
+
+  test "set methods write nothing after an expired deadline" do
+    for {name, write} <- set_methods() do
+      owned = key("set-expired:#{name}")
+      expired = System.monotonic_time(:millisecond) - 1
+      assert write.(owned, "value", deadline: expired) == {:error, :deadline_exceeded}
+      assert Query.exists(owned) == {:ok, "0"}
+    end
+  end
+
+  test "SETEX and PSETEX reject a duration that is not a number" do
+    owned = key("set-text-duration")
+    assert Query.set(owned, "original") == {:ok, "OK"}
+
+    for write <- [&Query.set_ex/3, &Query.pset_ex/3] do
+      assert {:error, "value is not an integer" <> _} = write.(owned, "soon", "replaced")
+      assert Query.get(owned) == {:ok, "original"}
+    end
+  end
+
+  test "SETRANGE rejects a negative or oversized offset without changing the value" do
+    owned = key("setrange-limits")
+    assert Query.set(owned, "original") == {:ok, "OK"}
+    assert {:error, "offset is out of range"} = Query.set_range(owned, -1, "x")
+    assert {:error, "string exceeds maximum" <> _} = Query.set_range(owned, 536_870_912, "x")
+    assert Query.get(owned) == {:ok, "original"}
+  end
+
+  test "MSET and MSETNX reject an incomplete pair and write nothing" do
+    first = key("mset-odd:first")
+    second = key("mset-odd:second")
+
+    for write <- [&Query.mset/1, &Query.mset_nx/1] do
+      assert {:error, "wrong number of arguments" <> _} = write.([first, "value", second])
+      assert Query.mget([first, second]) == {:ok, [:undefined, :undefined]}
+    end
+  end
+
+  test "MSET writes many pairs in order" do
+    pairs = for n <- 1..200, do: {key("mset-many:#{n}"), "value #{n}"}
+    assert Query.mset(Enum.flat_map(pairs, &Tuple.to_list/1)) == {:ok, "OK"}
+    assert Query.mget(Enum.map(pairs, &elem(&1, 0))) == {:ok, Enum.map(pairs, &elem(&1, 1))}
+  end
+
+  test "only one of many concurrent SETNX calls wins" do
+    owned = key("setnx-race")
+
+    replies =
+      1..32
+      |> Enum.map(&Task.async(fn -> {&1, Query.set_nx(owned, &1)} end))
+      |> Enum.map(&Task.await/1)
+
+    assert [{winner, _}] = Enum.filter(replies, &(elem(&1, 1) == {:ok, "1"}))
+    assert Enum.count(replies, &(elem(&1, 1) == {:ok, "0"})) == 31
+    assert Query.get(owned) == {:ok, Integer.to_string(winner)}
+  end
+
+  defp set_methods do
+    [
+      set: &Query.set/3,
+      set_ex: &Query.set_ex(&1, 60, &2, &3),
+      pset_ex: &Query.pset_ex(&1, 60_000, &2, &3),
+      set_nx: &Query.set_nx/3,
+      get_set: &Query.get_set/3,
+      set_range: &Query.set_range(&1, 0, &2, &3),
+      mset: &Query.mset([&1, &2], &3),
+      mset_nx: &Query.mset_nx([&1, &2], &3)
+    ]
+  end
+
+  # The reply for a key that did not exist before the call.
+  defp set_reply(name, _) when name in [:set_nx, :mset_nx], do: {:ok, "1"}
+  defp set_reply(:set_range, stored), do: {:ok, Integer.to_string(byte_size(stored))}
+  defp set_reply(:get_set, _), do: {:error, :undefined}
+  defp set_reply(_, _), do: {:ok, "OK"}
 
   test "get query with given key" do
     set = Query.set(key("test:2"), %{value: 2}, [{:jsonable, true}])

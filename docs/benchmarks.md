@@ -35,7 +35,8 @@ The highest sampled UNIX accept queue was 11 at each size. Five samples per
 run can miss short spikes. The host had 16 CPUs and about 58.5 GiB of RAM.
 The run used 16 BEAM schedulers, Elixir 1.18.2, OTP 27.2.2, Poolboy 1.5.2
 and eredis 1.7.1. This was a local startup test, not a capacity limit or a
-result for TCP, TLS, Redis or Cluster.
+result for TCP, TLS, Redis or Cluster. Rediscl now uses its own driver and
+Poolboy 1.6.1. These figures have not been measured again with them.
 
 ## Earlier comparison: unpaced vs. paced
 
@@ -85,8 +86,8 @@ application option.
 
 Linux, Bash, bubblewrap with PID/network namespaces, `ss`, `flock`, GNU
 coreutils, `mawk`, `tar`, Valkey server/CLI 8.1.1, Elixir 1.18.2 and OTP
-27.2.2 were used. Provide offline Hex archives `eredis-1.7.1.tar`,
-`poolboy-1.5.2.tar`, `jason-1.4.5.tar` matching `mix.lock`. From the repository
+27.2.2 were used. Provide the offline Hex archive
+`poolboy_continued-1.6.1.tar` matching `mix.lock`. From the repository
 root, set `BENCH_ARCHIVES` to that directory and `BENCH_OUTPUT` to an
 external, private directory. With tool shims, set `BENCH_ELIXIR` and
 `BENCH_ERLANG` to the actual installation roots containing `bin/`.

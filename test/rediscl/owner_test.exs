@@ -80,6 +80,15 @@ defmodule Rediscl.Connection.OwnerTest do
     Process.demonitor(state.owner_ref, [:flush])
   end
 
+  test "a host name that cannot be resolved stops the Driver as a connection failure" do
+    {:ok, driver} = GenServer.start_link(Driver, self())
+    monitor = Process.monitor(driver)
+    # The runtime rejects an unprintable name without asking a resolver.
+    ref = Driver.request(driver, {:owner_connect, {[0], 6379}, deadline()})
+    assert_receive {{Driver, ^driver, ^ref}, {:error, :connection_failed}}, @wait
+    assert_receive {:DOWN, ^monitor, :process, ^driver, :normal}, @wait
+  end
+
   test "an expired hostname request stops the Driver before dialing" do
     {listener, port} = listen_tcp()
     {:ok, driver} = GenServer.start_link(Driver, self())

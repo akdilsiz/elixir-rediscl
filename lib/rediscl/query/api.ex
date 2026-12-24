@@ -1,6 +1,6 @@
 defmodule Rediscl.Query.Api do
   @moduledoc """
-  Builds command vectors for `:eredis` without contacting a server.
+  Builds command vectors for the driver without contacting a server.
 
   The first element is the command name. The remaining elements are arguments,
   not a server reply. These builders do not validate command syntax, check

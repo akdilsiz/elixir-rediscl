@@ -1,6 +1,8 @@
 defmodule Rediscl.RESP2 do
   @moduledoc false
 
+  alias Rediscl.RESP2.Encoder
+
   @defaults %{
     max_header_bytes: 4096,
     max_bulk_bytes: 8_388_608,
@@ -8,12 +10,31 @@ defmodule Rediscl.RESP2 do
     max_depth: 64,
     max_frame_bytes: 16_777_216
   }
+  # Pool queries never had size limits. Keep the largest cheap integer here so
+  # the shared parser and encoder arithmetic needs no separate unlimited path.
+  @unbounded 576_460_752_303_423_487
+  @query_limits %{
+    max_header_bytes: @unbounded,
+    max_bulk_bytes: @unbounded,
+    max_elements: @unbounded,
+    max_depth: @unbounded,
+    max_frame_bytes: @unbounded,
+    query: true
+  }
   @min_integer -9_223_372_036_854_775_808
   @max_integer 9_223_372_036_854_775_807
   @invalid {:error, :invalid_frame}
   @limit {:error, :limit_exceeded}
 
-  defstruct [:limits, :left, phase: :type, stack: [], depth: 0, elements: 0]
+  defstruct [
+    :limits,
+    :left,
+    phase: :type,
+    stack: [],
+    depth: 0,
+    elements: 0,
+    integer_text: false
+  ]
 
   @opaque state :: %__MODULE__{}
   @type value ::
@@ -30,6 +51,13 @@ defmodule Rediscl.RESP2 do
     %__MODULE__{limits: limits, left: limits.max_frame_bytes}
   end
 
+  # Pool queries return the original integer text, including a sign or zeros.
+  @doc false
+  @spec new_query() :: state()
+  def new_query do
+    %__MODULE__{limits: @query_limits, left: @unbounded, integer_text: true}
+  end
+
   defp limits!([], overrides), do: Map.merge(@defaults, overrides)
 
   defp limits!([{key, value} | rest], overrides)
@@ -44,44 +72,18 @@ defmodule Rediscl.RESP2 do
   @spec encode(term(), keyword()) ::
           {:ok, iodata()} | {:error, :invalid_command | :limit_exceeded}
   def encode(command, opts \\ []) do
-    limits = limits!(opts, %{})
-    encode_args(command, limits, 0, 0, [])
+    encode_frame(command, limits!(opts, %{}))
   end
 
-  defp encode_args([], limits, count, bytes, args) when count > 0 do
-    header = Integer.to_string(count)
+  # Pool queries accept every argument type and size that the pool always took.
+  @doc false
+  @spec encode_query(term()) :: {:ok, iodata()} | {:error, :invalid_command}
+  def encode_query(command), do: encode_frame(command, @query_limits)
 
-    if byte_size(header) > limits.max_header_bytes or
-         bytes + byte_size(header) + 3 > limits.max_frame_bytes do
-      @limit
-    else
-      {:ok, ["*", header, "\r\n" | Enum.reverse(args)]}
-    end
+  defp encode_frame(command, limits) do
+    with {:ok, frame, _} <- Encoder.encode(command, limits, limits.max_frame_bytes),
+         do: {:ok, frame}
   end
-
-  defp encode_args([_ | _], limits, count, _, _) when count >= limits.max_elements, do: @limit
-
-  defp encode_args([arg | rest], limits, count, bytes, args)
-       when is_integer(arg) and arg >= @min_integer and arg <= @max_integer do
-    encode_args([Integer.to_string(arg) | rest], limits, count, bytes, args)
-  end
-
-  defp encode_args([arg | rest], limits, count, bytes, args) when is_binary(arg) do
-    size = byte_size(arg)
-    header = Integer.to_string(size)
-    total = bytes + byte_size(header) + size + 5
-
-    # Even a one-digit array count needs four more bytes on the wire.
-    if size > limits.max_bulk_bytes or byte_size(header) > limits.max_header_bytes or
-         total + 4 > limits.max_frame_bytes do
-      @limit
-    else
-      bulk = ["$", header, "\r\n", arg, "\r\n"]
-      encode_args(rest, limits, count + 1, total, [bulk | args])
-    end
-  end
-
-  defp encode_args(_, _, _, _, _), do: {:error, :invalid_command}
 
   # A server error is a complete value, including inside an array.
   @spec feed(state(), binary()) ::
@@ -95,14 +97,34 @@ defmodule Rediscl.RESP2 do
   # The phase holds only unfinished data, never the already consumed input buffer.
   defp parse(state, <<>>), do: {:more, state}
 
+  # Match the actual reply, never the command. Keep complete/3 for remainder ownership.
+  defp parse(%{phase: :type, stack: [], left: left} = state, <<"+OK\r\n", rest::binary>>)
+       when left >= 5 and state.limits.max_header_bytes >= 2 do
+    complete(%{state | left: left - 5}, rest, {:simple, "OK"})
+  end
+
   defp parse(%{phase: :type} = state, <<type, rest::binary>>) do
     cond do
-      type not in [?+, ?-, ?:, ?$, ?*] -> @invalid
-      type == ?* and state.depth >= state.limits.max_depth -> @limit
-      state.left < 3 -> @limit
-      type in [?+, ?-] -> line(%{state | left: state.left - 1}, rest, type, 0, [])
-      state.left < 4 -> @limit
-      true -> line(%{state | left: state.left - 1}, rest, type, 0, :start)
+      type not in [?+, ?-, ?:, ?$, ?*] ->
+        @invalid
+
+      type == ?* and state.depth >= state.limits.max_depth ->
+        @limit
+
+      state.left < 3 ->
+        @limit
+
+      type in [?+, ?-] ->
+        text(state, rest, type)
+
+      state.left < 4 ->
+        @limit
+
+      type == ?: and state.integer_text ->
+        line(%{state | left: state.left - 1}, rest, type, 0, {:text, :start, []})
+
+      true ->
+        line(%{state | left: state.left - 1}, rest, type, 0, :start)
     end
   end
 
@@ -123,6 +145,35 @@ defmodule Rediscl.RESP2 do
 
   defp parse(_, _), do: @invalid
 
+  # Scan a contiguous text line without building a byte list. At the boundary
+  # inspect the delimiter first: a bare LF is invalid even at the exact limit.
+  defp text(state, input, type) do
+    limit = min(state.limits.max_header_bytes, state.left - 3)
+    scan_text(input, input, state, type, 0, limit)
+  end
+
+  defp scan_text(<<"\r\n", rest::binary>>, input, state, type, size, _) do
+    tag = if type == ?+, do: :simple, else: :error
+    value = detach(binary_part(input, 0, size))
+    complete(%{state | left: state.left - size - 3}, rest, {tag, value})
+  end
+
+  defp scan_text(<<>>, input, state, type, size, _) do
+    bytes = :lists.reverse(:binary.bin_to_list(input))
+    {:more, %{state | left: state.left - size - 1, phase: {:line, type, size, bytes}}}
+  end
+
+  defp scan_text("\r", input, state, type, size, _) do
+    bytes = :lists.reverse(:binary.bin_to_list(input, 0, size))
+    {:more, %{state | left: state.left - size - 2, phase: {:lf, type, bytes}}}
+  end
+
+  defp scan_text(<<byte, _::binary>>, _, _, _, _, _) when byte in [?\r, ?\n], do: @invalid
+  defp scan_text(_, _, _, _, limit, limit), do: @limit
+
+  defp scan_text(<<_, rest::binary>>, input, state, type, size, limit),
+    do: scan_text(rest, input, state, type, size + 1, limit)
+
   # Parse numeric headers digit by digit. Neither an enormous decimal conversion nor
   # rescanning a partial line is necessary, even for a long run of leading zeroes.
   defp line(state, <<>>, type, size, acc),
@@ -131,10 +182,15 @@ defmodule Rediscl.RESP2 do
   defp line(_, <<?\n, _::binary>>, _, _, _), do: @invalid
 
   defp line(state, <<?\r, rest::binary>>, type, _, acc) do
-    if acc in [:start, :plus, :minus] do
+    if acc in [:start, :plus, :minus] or
+         match?({:text, part, _} when part in [:start, :plus, :minus], acc) do
       @invalid
     else
-      parse(%{state | left: state.left - 1, phase: {:lf, type, acc}}, rest)
+      case rest do
+        <<?\n, tail::binary>> -> header(%{state | left: state.left - 2}, tail, type, acc)
+        <<>> -> {:more, %{state | left: state.left - 1, phase: {:lf, type, acc}}}
+        _ -> @invalid
+      end
     end
   end
 
@@ -152,6 +208,14 @@ defmodule Rediscl.RESP2 do
   end
 
   defp advance(type, bytes, byte, _) when type in [?+, ?-], do: [byte | bytes]
+
+  defp advance(?:, {:text, acc, bytes}, byte, state) do
+    case advance(?:, acc, byte, state) do
+      {:error, _} = error -> error
+      next -> {:text, next, [byte | bytes]}
+    end
+  end
+
   defp advance(?:, :start, ?+, _), do: :plus
   defp advance(_, :start, ?-, _), do: :minus
   defp advance(type, :minus, ?1, _) when type in [?$, ?*], do: :null
@@ -195,6 +259,9 @@ defmodule Rediscl.RESP2 do
   defp header(state, rest, ?-, bytes),
     do: complete(state, rest, {:error, :erlang.list_to_binary(Enum.reverse(bytes))})
 
+  defp header(state, rest, ?:, {:text, _, bytes}),
+    do: complete(state, rest, {:bulk, :erlang.list_to_binary(Enum.reverse(bytes))})
+
   defp header(state, rest, ?:, {_, number}), do: complete(state, rest, {:integer, number})
   defp header(state, rest, ?$, :null), do: complete(state, rest, {:bulk, nil})
   defp header(state, rest, ?*, :null), do: complete(state, rest, {:array, nil})
@@ -232,7 +299,10 @@ defmodule Rediscl.RESP2 do
         :erlang.iolist_to_binary(:lists.reverse(blocks, :lists.reverse(parts, [last])))
       end
 
-    parse(%{state | phase: {:bulk_cr, data}}, rest)
+    case rest do
+      <<"\r\n", tail::binary>> -> complete(state, tail, {:bulk, data})
+      _ -> parse(%{state | phase: {:bulk_cr, data}}, rest)
+    end
   end
 
   defp body(state, <<>>, needed, blocks, parts, count),

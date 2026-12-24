@@ -4,7 +4,7 @@ defmodule Rediscl.MixProject do
   def project do
     [
       app: :rediscl,
-      version: "1.4.0",
+      version: "1.4.1",
       elixir: "~> 1.13",
       build_embedded: Mix.env() == :prod,
       start_permanent: Mix.env() == :prod,
@@ -67,7 +67,6 @@ defmodule Rediscl.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:eredis, "~> 1.7"},
       {:poolboy, "~> 1.6 and >= 1.6.1", hex: :poolboy_continued},
       {:excoveralls, "~> 0.18.5", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},

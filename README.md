@@ -61,9 +61,8 @@ latest Hex release.
   set or `zcard: key` for a sorted set. Both accept binary keys.
 - [ ] **Expand command coverage and documentation.** Add the remaining
   commands with examples and tests against both Valkey and Redis.
-- [ ] **Own the Valkey connection layer.** Build a standalone RESP2 driver
-  on Erlang/OTP. Remove `:eredis` once the replacement passes API and
-  reconnect tests against both servers.
+- [x] **Own the Valkey connection layer.** The pool uses a built-in RESP2 driver
+  on Erlang/OTP. Rediscl no longer depends on `:eredis`.
 - [ ] **Add Valkey Cluster support.** Route single-key commands by hash slot,
   refresh the slot map on `MOVED`, and follow temporary `ASK` redirects
   during resharding.
@@ -76,7 +75,7 @@ by adding `rediscl` to your list of dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 1.4.0"}
+    {:rediscl, "~> 1.4.1"}
   ]
 end
 ```
