@@ -120,6 +120,7 @@ defmodule Rediscl.Driver do
       owner_ref: Process.monitor(owner),
       socket: nil,
       request: nil,
+      timer: nil,
       now: fn -> System.monotonic_time(:millisecond) end,
       connect: &:gen_tcp.connect/4,
       send: &:gen_tcp.send/2
@@ -247,15 +248,22 @@ defmodule Rediscl.Driver do
       when not is_map_key(request, :owner_call),
       do: {:stop, :normal, state}
 
-  def handle_info({:deadline, ref}, %{request: %{ref: ref} = request} = state) do
-    if expired?(state, request.deadline) do
-      {:stop, :normal, state}
-    else
-      {:noreply, %{state | request: schedule(state, request)}}
+  # The timer may belong to an earlier request. Watch the current one instead.
+  def handle_info({:timeout, timer, :deadline}, %{timer: {timer, _}} = state) do
+    state = %{state | timer: nil}
+
+    case state.request do
+      nil ->
+        {:noreply, state}
+
+      %{deadline: deadline} ->
+        if expired?(state, deadline),
+          do: {:stop, :normal, state},
+          else: {:noreply, watch(state, deadline)}
     end
   end
 
-  # A cancelled timer may already be in the mailbox. Never reuse a request ref.
+  # A cancelled timer may already be in the mailbox.
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
@@ -337,19 +345,13 @@ defmodule Rediscl.Driver do
   @query_parser RESP2.new_query()
 
   # Work owns its Driver. A single query starts with one request record instead
-  # of building and merging a parser map per call. Never reuse the owner ref.
+  # of building and merging a parser map per call.
   defp track_caller(owner, {owner, _} = from, deadline, :query) do
-    %{
-      ref: make_ref(),
-      owner_call: true,
-      from: from,
-      deadline: deadline,
-      parser: @query_parser
-    }
+    %{owner_call: true, from: from, deadline: deadline, parser: @query_parser}
   end
 
   defp track_caller(owner, {owner, _} = from, deadline, _) do
-    %{ref: make_ref(), owner_call: true, from: from, deadline: deadline}
+    %{owner_call: true, from: from, deadline: deadline}
   end
 
   defp track_caller(_, {caller, _} = from, deadline, _) do
@@ -388,7 +390,7 @@ defmodule Rediscl.Driver do
                 _ -> Map.merge(tracking, decoder(count, mode))
               end
 
-            pending = %{state | request: schedule(state, request)}
+            pending = watch(%{state | request: request}, deadline)
             if expired?(state, deadline), do: {:stop, :normal, pending}, else: {:noreply, pending}
 
           {:error, _} ->
@@ -478,7 +480,6 @@ defmodule Rediscl.Driver do
   end
 
   defp reply(request, result) do
-    Process.cancel_timer(request.timer)
     release_caller(request)
     GenServer.reply(request.from, result)
   end
@@ -488,10 +489,18 @@ defmodule Rediscl.Driver do
 
   defp arm(socket), do: :inet.setopts(socket, active: @deliveries)
 
-  defp schedule(state, request) do
-    timeout = remaining(state, request.deadline)
-    timer = Process.send_after(self(), {:deadline, request.ref}, timeout)
-    Map.put(request, :timer, timer)
+  # Setting and cancelling a timer for every request delays small replies. Keep
+  # a running timer that fires in time. It then moves on to the current deadline.
+  defp watch(%{timer: {_, fires_at}} = state, deadline) when fires_at <= deadline, do: state
+
+  defp watch(%{timer: {timer, _}} = state, deadline) do
+    Process.cancel_timer(timer)
+    watch(%{state | timer: nil}, deadline)
+  end
+
+  defp watch(state, deadline) do
+    timer = :erlang.start_timer(remaining(state, deadline), self(), :deadline)
+    %{state | timer: {timer, deadline}}
   end
 
   defp expired?(state, deadline), do: remaining(state, deadline) == 0
