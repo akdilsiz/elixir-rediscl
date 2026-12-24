@@ -2,6 +2,40 @@ defmodule Rediscl.Query do
   @moduledoc """
   Commands for standalone Redis and Valkey servers.
 
+  ## Options
+
+  Commands accept these options in their last argument:
+
+    * `:jsonable` - `true` encodes maps as JSON. Binaries and integers are sent
+      as they are. Default: `false`.
+    * `:encode_key` - `true` also encodes a map key. Each function says whether
+      it needs this option. Default: `false`.
+    * `:json_opts` - options for the JSON encoder.
+    * `:json_response` - `true` decodes the reply as JSON. Invalid JSON raises.
+      Default: `false`.
+    * `:json_response_opts` - options for the JSON decoder.
+    * `:deadline` - see below.
+
+  ## Results
+
+  A command returns `{:ok, value}` or `{:error, reason}`. Integer replies are
+  binaries, for example `{:ok, "1"}`. The reason is one of these:
+
+    * `:undefined` - the server returned no value, for example for a missing key
+    * a binary - the server's error message, without a leading `"ERR "`
+    * `:no_authentication_password` - the server requires a password
+    * `:invalid_command` - an argument cannot be sent. Nothing was sent.
+    * `:no_connection` - no connection could be opened. Nothing was sent.
+    * `:closed` - the connection was no longer usable. Nothing was sent.
+    * `:tcp_closed` - the connection was lost before the reply arrived
+    * `:protocol_error` - the reply was malformed
+    * `:deadline_exceeded` - the `:deadline` passed before the command was sent
+    * `:busy` - every worker is in use (`try_command/2` and `try_pipe_results/2`)
+
+  After `:tcp_closed` and `:protocol_error`, a write may have taken effect. If no
+  worker becomes free or no reply arrives within the configured timeout, the
+  calling process exits.
+
   ## Optional dispatch deadline
 
   Single commands that accept options and `pipe_results/2` accept `:deadline`,
@@ -1554,30 +1588,38 @@ defmodule Rediscl.Query do
     do: query(Api.zcard(key, opts), opts)
 
   @doc """
-  Counts the members in a sorted set with scores within the given values.
+  Counts the members of a sorted set whose scores are between `min` and `max`.
+  A missing key returns `{:ok, "0"}`.
+
+  Bounds are inclusive. `"(1"` excludes the score 1, and `"-inf"` and `"+inf"`
+  mean no limit.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 1, "value2")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 2, "value3")
-      {:ok, "1"}
-      iex> Rediscl.Query.zcount("key", 1, 2)
-      {:ok, "3"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zcount("scores", 1, 2)         # => {:ok, "2"}
+      Rediscl.Query.zcount("scores", "(1", "+inf") # => {:ok, "2"}
   """
   @spec zcount(key(), score(), score(), options()) :: reply()
   def zcount(key, min, max, opts \\ []),
     do: query(Api.zcount(key, min, max, opts), opts)
 
   @doc """
-  Increments the score of a member in a sorted set.
+  Adds `increment` to the score of a member and returns the new score as a
+  binary. A missing key or member starts at zero. A negative increment lowers
+  the score.
+
+  A map member needs `jsonable: true`, and a map key also needs `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zincrby("key", 5, "value1")
-      {:ok, "6"}
+
+  Suppose `"scores"` contains `"amy"` with score 1:
+
+      Rediscl.Query.zincrby("scores", 5, "amy")  # => {:ok, "6"}
+      Rediscl.Query.zincrby("scores", -2, "amy") # => {:ok, "4"}
   """
   @spec zincrby(key(), score(), argument(), options()) :: reply()
   def zincrby(key, increment, value, opts \\ []),
@@ -1640,17 +1682,20 @@ defmodule Rediscl.Query do
     do: query(Api.zinterstore(key, keys, opts), opts)
 
   @doc """
-  Counts the number of members in a sorted set between a given lexicographical range.
+  Counts the members of a sorted set between two values in byte order.
+  A missing key returns `{:ok, "0"}`.
+
+  Bounds are binaries: `"[b"` includes `"b"`, `"(b"` excludes it, and `"-"` and
+  `"+"` mean no limit. All members must have the same score.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zlexcount("key", "[b", "[c")
-      {:ok, "2"}
+
+  Suppose `"names"` contains `"a"`, `"b"` and `"c"`, all with score 0:
+
+      Rediscl.Query.zlexcount("names", "[b", "[c") # => {:ok, "2"}
+      Rediscl.Query.zlexcount("names", "-", "+")   # => {:ok, "3"}
   """
   @spec zlexcount(key(), binary(), binary(), options()) :: reply()
   def zlexcount(key, min, max, opts \\ []),
@@ -1681,185 +1726,199 @@ defmodule Rediscl.Query do
     do: query(Api.zrange(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by lexicographical range.
+  Returns the members of a sorted set between two values, in byte order.
+  A missing key returns `{:ok, []}`.
+
+  Bounds are binaries: `"[b"` includes `"b"`, `"(b"` excludes it, and `"-"` and
+  `"+"` mean no limit. All members must have the same score.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrangebylex("key", "[a", "[c")
-      {:ok, ["a", "b", "c"]}
+
+  Suppose `"names"` contains `"a"`, `"b"` and `"c"`, all with score 0:
+
+      Rediscl.Query.zrangebylex("names", "[a", "(c") # => {:ok, ["a", "b"]}
   """
   @spec zrangebylex(key(), binary(), binary(), options()) :: reply()
   def zrangebylex(key, min, max, opts \\ []),
     do: query(Api.zrangebylex(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by score.
+  Returns the members whose scores are between `min` and `max`, lowest score
+  first. A missing key returns `{:ok, []}`.
+
+  Bounds are inclusive. `"(1"` excludes the score 1, and `"-inf"` and `"+inf"`
+  mean no limit.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrangebyscore("key", 0, 0)
-      {:ok, ["a", "b", "c"]}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrangebyscore("scores", 1, 2)      # => {:ok, ["amy", "bob"]}
+      Rediscl.Query.zrangebyscore("scores", "(1", 3)   # => {:ok, ["bob", "cem"]}
   """
   @spec zrangebyscore(key(), score(), score(), options()) :: reply()
   def zrangebyscore(key, min, max, opts \\ []),
     do: query(Api.zrangebyscore(key, min, max, opts), opts)
 
   @doc """
-  Determines the index of a member in a sorted set.
+  Returns the zero-based position of a member, counted from the lowest score,
+  as a binary. A missing key or member returns `{:error, :undefined}`.
+
+  A map member needs `jsonable: true`, and a map key also needs `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrank("key", "b")
-      {:ok, "1"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrank("scores", "amy") # => {:ok, "0"}
+      Rediscl.Query.zrank("scores", "eve") # => {:error, :undefined}
   """
   @spec zrank(key(), argument(), options()) :: reply()
   def zrank(key, value, opts \\ []),
     do: query(Api.zrank(key, value, opts), opts)
 
   @doc """
-  Removes one or more members from a sorted set.
+  Removes one member from a sorted set. Returns `{:ok, "1"}` if it was removed
+  or `{:ok, "0"}` if the key or member is missing.
+
+  A map member needs `jsonable: true`, and a map key also needs `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrem("key", "a")
-      {:ok, "1"}
+
+  Suppose `"scores"` contains `"amy"`:
+
+      Rediscl.Query.zrem("scores", "amy") # => {:ok, "1"}
+      Rediscl.Query.zrem("scores", "amy") # => {:ok, "0"}
   """
   @spec zrem(key(), argument(), options()) :: reply()
   def zrem(key, value, opts \\ []),
     do: query(Api.zrem(key, value, opts), opts)
 
   @doc """
-  Removes all members in a sorted set between the given lexicographical range.
+  Removes the members between two values in byte order and returns the number
+  removed as a binary.
+
+  Bounds are binaries: `"[b"` includes `"b"`, `"(b"` excludes it, and `"-"` and
+  `"+"` mean no limit. All members must have the same score.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zremrangebylex("key", "[a", "[c")
-      {:ok, "3"}
+
+  Suppose `"names"` contains `"a"`, `"b"` and `"c"`, all with score 0:
+
+      Rediscl.Query.zremrangebylex("names", "[a", "(c") # => {:ok, "2"}
   """
   @spec zremrangebylex(key(), binary(), binary(), options()) :: reply()
   def zremrangebylex(key, min, max, opts \\ []),
     do: query(Api.zremrangebylex(key, min, max, opts), opts)
 
   @doc """
-  Removes all members in a sorted set within the given indexes.
+  Removes the members between two positions, counted from the lowest score, and
+  returns the number removed as a binary. Positions start at zero and include
+  both ends. `-1` means the last member.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zremrangebyrank("key", 0, 2)
-      {:ok, "3"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zremrangebyrank("scores", 0, 1) # => {:ok, "2"}
   """
   @spec zremrangebyrank(key(), integer() | binary(), integer() | binary(), options()) :: reply()
   def zremrangebyrank(key, min, max, opts \\ []),
     do: query(Api.zremrangebyrank(key, min, max, opts), opts)
 
   @doc """
-  Removes all members in a sorted set within the given scores.
+  Removes the members whose scores are between `min` and `max` and returns the
+  number removed as a binary.
+
+  Bounds are inclusive. `"(1"` excludes the score 1, and `"-inf"` and `"+inf"`
+  mean no limit.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zremrangebyscore("key", 0, 0)
-      {:ok, "3"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zremrangebyscore("scores", "-inf", "(3") # => {:ok, "2"}
   """
   @spec zremrangebyscore(key(), score(), score(), options()) :: reply()
   def zremrangebyscore(key, min, max, opts \\ []),
     do: query(Api.zremrangebyscore(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by index, with scores ordered from high to low.
+  Returns members by position, highest score first. Positions start at zero and
+  include both ends. `-1` means the last member, here the lowest score.
+  A missing key returns `{:ok, []}`.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrevrange("key", 0, -1)
-      {:ok, ["c", "b", "a"]}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrevrange("scores", 0, 1) # => {:ok, ["cem", "bob"]}
   """
   @spec zrevrange(key(), integer() | binary(), integer() | binary(), options()) :: reply()
   def zrevrange(key, min, max, opts \\ []),
     do: query(Api.zrevrange(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by lexicographical range, with lexicographical ranges ordered from high to low.
+  Returns the members of a sorted set between two values, in reverse byte order.
+  The upper bound `max` comes first. A missing key returns `{:ok, []}`.
+
+  Bounds are binaries: `"[b"` includes `"b"`, `"(b"` excludes it, and `"-"` and
+  `"+"` mean no limit. All members must have the same score.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrevrangebylex("key", "[c", "[a")
-      {:ok, ["c", "b", "a"]}
+
+  Suppose `"names"` contains `"a"`, `"b"` and `"c"`, all with score 0:
+
+      Rediscl.Query.zrevrangebylex("names", "[c", "(a") # => {:ok, ["c", "b"]}
   """
   @spec zrevrangebylex(key(), binary(), binary(), options()) :: reply()
   def zrevrangebylex(key, max, min, opts \\ []),
     do: query(Api.zrevrangebylex(key, max, min, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by score, with scores ordered from high to low.
+  Returns the members whose scores are between `max` and `min`, highest score
+  first. The upper bound `max` comes first. A missing key returns `{:ok, []}`.
+
+  Bounds are inclusive. `"(1"` excludes the score 1, and `"-inf"` and `"+inf"`
+  mean no limit.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrevrangebyscore("key", 0, 0)
-      {:ok, ["c", "b", "a"]}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrevrangebyscore("scores", 3, 2) # => {:ok, ["cem", "bob"]}
   """
   @spec zrevrangebyscore(key(), score(), score(), options()) :: reply()
   def zrevrangebyscore(key, max, min, opts \\ []),
     do: query(Api.zrevrangebyscore(key, max, min, opts), opts)
 
   @doc """
-  Determines the index of a member in a sorted set, with scores ordered from high to low.
+  Returns the zero-based position of a member, counted from the highest score,
+  as a binary. A missing key or member returns `{:error, :undefined}`.
+
+  A map member needs `jsonable: true`, and a map key also needs `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrevrank("key", "a")
-      {:ok, "2"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrevrank("scores", "amy") # => {:ok, "2"}
   """
   @spec zrevrank(key(), argument(), options()) :: reply()
   def zrevrank(key, value, opts \\ []),
@@ -1964,8 +2023,9 @@ defmodule Rediscl.Query do
   Runs a list of prebuilt commands and returns `{:ok, values}` in command
   order. This legacy interface drops each reply's `:ok` or `:error` tag.
   An error message looks like a successful value, and a missing GET appears
-  as `:undefined`. Use `pipe_results/1` or `pipe_results/2` to keep the tags
-  and handle a driver error separately.
+  as `:undefined`. A connection error raises, because there is no reply list.
+  Use `pipe_results/1` or `pipe_results/2` to keep the tags and handle a
+  connection error separately.
 
   ## Examples
 
@@ -2076,7 +2136,7 @@ defmodule Rediscl.Query do
   end
 
   @doc """
-  Delegates to `pipe/1`. Pass a list of command vectors, not a keyword list.
+  Runs a pipeline like `pipe/1`. Pass a list of command vectors, not a keyword list.
   The result is `{:ok, values}`, not a struct. Per-command status tags are
   lost. Use `pipe_results/1` to keep them.
 
