@@ -74,8 +74,8 @@ defmodule Rediscl.Driver do
   defp query_reply({:error, message}), do: {:error, message}
   defp query_reply(value), do: {:ok, query_value(value)}
 
-  # Nested errors occupy an array position, not a new command slot.
-  defp query_value({:integer, n}), do: Integer.to_string(n)
+  # Nested errors occupy an array position, not a new command slot. The query
+  # parser already returns integers as their original text.
   defp query_value({kind, nil}) when kind in [:array, :bulk], do: :undefined
   defp query_value({:array, items}), do: Enum.map(items, &query_value/1)
   defp query_value({kind, data}) when kind in [:simple, :bulk, :error], do: data

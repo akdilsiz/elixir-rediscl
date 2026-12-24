@@ -440,6 +440,21 @@ defmodule Rediscl.DriverTest do
       assert :ok = Driver.close(driver)
     end
 
+    test "retire the connection when a pipeline reply is malformed or has extra bytes" do
+      for wire <- [":1\r\n?\r\n", ":1\r\n:2\r\n:3\r\n"] do
+        {driver, peer, listener} = open_connection()
+        down = Process.monitor(driver)
+        commands = [["INCR", "counter"], ["INCR", "counter"]]
+        call = start_call(fn -> Driver.query_pipe(driver, commands, deadline()) end)
+        expect_wire(peer, @incr <> @incr)
+        assert :ok = :gen_tcp.send(peer, wire)
+        expect_result(call, {:error, :protocol_error})
+        assert_receive {:DOWN, ^down, :process, ^driver, :normal}, @wait
+        assert {:error, :closed} = :gen_tcp.recv(peer, 0, @wait)
+        assert_no_connection(listener)
+      end
+    end
+
     test "reject an invalid command before any byte of its pipeline is sent" do
       {driver, peer, _listener} = open_connection()
 
