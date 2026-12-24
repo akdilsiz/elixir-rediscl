@@ -18,7 +18,7 @@ defmodule Rediscl.Query.Util do
       Rediscl.Query.Util.to_jstring(["id", 7, true]) == ["id", 7, "true"]
       Rediscl.Query.Util.to_jstring(true) == true
   """
-  @spec to_jstring(Any.t(), Keyword.t()) :: Any.t()
+  @spec to_jstring(any(), keyword()) :: any()
   def to_jstring(params, opts \\ []) do
     jstring(params, opts)
   end
@@ -68,7 +68,7 @@ defmodule Rediscl.Query.Util do
       Rediscl.Query.Util.to_any(["7", "true"]) == [7, true]
       Rediscl.Query.Util.to_any("[7, true]") == [7, true]
   """
-  @spec to_any(Any.t(), Keyword.t()) :: Any.t()
+  @spec to_any(any(), keyword()) :: any()
   def to_any(params, opts \\ []) do
     any(params, opts)
   end

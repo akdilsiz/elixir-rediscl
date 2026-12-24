@@ -1,6 +1,6 @@
 # Worker startup benchmarks
 
-[README](../README.md#worker-startup-benchmarks)
+[README](https://github.com/akdilsiz/elixir-rediscl#worker-startup-benchmarks)
 
 How long until every distinct pool worker answers `PING`? These timings
 include sequential verification. They are not request p99, throughput or
@@ -112,5 +112,7 @@ Read `runner.log`, `exit.log`, `evidence.sha256` and per-arm traces in the
 printed output directory. A stage passes only with four `READY` and cleanup
 records and a stage `PASS`. Report the last complete stage, not a maximum.
 
-[Launcher](benchmarks/launch.sh) · [Harness](benchmarks/run.sh) ·
-[Worker checks](benchmarks/bench.exs) · [Tracing](benchmarks/startup.exs)
+[Launcher](https://github.com/akdilsiz/elixir-rediscl/blob/master/docs/benchmarks/launch.sh) ·
+[Harness](https://github.com/akdilsiz/elixir-rediscl/blob/master/docs/benchmarks/run.sh) ·
+[Worker checks](https://github.com/akdilsiz/elixir-rediscl/blob/master/docs/benchmarks/bench.exs) ·
+[Tracing](https://github.com/akdilsiz/elixir-rediscl/blob/master/docs/benchmarks/startup.exs)

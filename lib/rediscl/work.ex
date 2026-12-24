@@ -127,7 +127,6 @@ defmodule Rediscl.Work do
         {:error, :setup_failed}
       end
     else
-      :error -> {:error, :invalid_endpoint}
       {:error, _} = error -> error
     end
   end

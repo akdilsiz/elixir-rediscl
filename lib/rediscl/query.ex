@@ -2,6 +2,40 @@ defmodule Rediscl.Query do
   @moduledoc """
   Commands for standalone Redis and Valkey servers.
 
+  ## Options
+
+  Commands accept these options in their last argument:
+
+    * `:jsonable` - `true` encodes maps as JSON. Binaries and integers are sent
+      as they are. Default: `false`.
+    * `:encode_key` - `true` also encodes a map key. Each function says whether
+      it needs this option. Default: `false`.
+    * `:json_opts` - options for the JSON encoder.
+    * `:json_response` - `true` decodes the reply as JSON. Invalid JSON raises.
+      Default: `false`.
+    * `:json_response_opts` - options for the JSON decoder.
+    * `:deadline` - see below.
+
+  ## Results
+
+  A command returns `{:ok, value}` or `{:error, reason}`. Integer replies are
+  binaries, for example `{:ok, "1"}`. The reason is one of these:
+
+    * `:undefined` - the server returned no value, for example for a missing key
+    * a binary - the server's error message, without a leading `"ERR "`
+    * `:no_authentication_password` - the server requires a password
+    * `:invalid_command` - an argument cannot be sent. Nothing was sent.
+    * `:no_connection` - no connection could be opened. Nothing was sent.
+    * `:closed` - the connection was no longer usable. Nothing was sent.
+    * `:tcp_closed` - the connection was lost before the reply arrived
+    * `:protocol_error` - the reply was malformed
+    * `:deadline_exceeded` - the `:deadline` passed before the command was sent
+    * `:busy` - every worker is in use (`try_command/2` and `try_pipe_results/2`)
+
+  After `:tcp_closed` and `:protocol_error`, a write may have taken effect. If no
+  worker becomes free or no reply arrives within the configured timeout, the
+  calling process exits.
+
   ## Optional dispatch deadline
 
   Single commands that accept options and `pipe_results/2` accept `:deadline`,
@@ -23,6 +57,21 @@ defmodule Rediscl.Query do
   alias Rediscl.Query.Api
   alias Rediscl.Query.Pipe.Result
   alias Rediscl.Work
+
+  @typedoc "A key: a binary, or a map with the JSON options of the function."
+  @type key :: term()
+
+  @typedoc "A value, member or field. Maps need `jsonable: true`."
+  @type argument :: term()
+
+  @typedoc "A score, an increment or a score bound, such as `10` or `\"(10\"`."
+  @type score :: Api.score()
+
+  @typedoc "The options listed in the module documentation."
+  @type options :: keyword()
+
+  @typedoc "The result of one command. See the module documentation for the reasons."
+  @type reply :: {:ok, term()} | {:error, term()}
 
   @doc """
   Runs a prebuilt command without joining the pool's FIFO queue when full.
@@ -55,7 +104,9 @@ defmodule Rediscl.Query do
   def try_pipe_results(vectors, opts \\ [])
   def try_pipe_results([], _opts), do: {:ok, []}
 
-  def try_pipe_results(vectors, opts) when length(vectors) > 0 do
+  def try_pipe_results([_ | _] = vectors, opts) do
+    if List.improper?(vectors), do: invalid_vectors!()
+
     Enum.each(vectors, fn
       [name | _] = vector when is_binary(name) and byte_size(name) > 0 and length(vector) > 0 ->
         :ok
@@ -67,7 +118,9 @@ defmodule Rediscl.Query do
     Result.from_driver(Work.try_perform(:query_pipe, vectors, Keyword.get(opts, :deadline)))
   end
 
-  def try_pipe_results(_, _),
+  def try_pipe_results(_, _), do: invalid_vectors!()
+
+  defp invalid_vectors!,
     do: raise(ArgumentError, "expected a proper list of command vectors")
 
   @doc """
@@ -89,6 +142,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.command("GET", ["message"], jsonable: true)
       # => {:ok, "blue"}
   """
+  @spec command(binary(), argument() | [argument()], options()) :: reply()
   def command(command, key, opts \\ []),
     do: query(Api.command(command, key, opts), opts)
 
@@ -100,6 +154,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.command("PING") # => {:ok, "PONG"}
   """
+  @spec command(binary()) :: reply()
   def command(command), do: query(Api.command(command))
 
   @doc """
@@ -118,6 +173,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.set(key, "blue", opts) # => {:ok, "OK"}
       Rediscl.Query.exists(key, opts)      # => {:ok, "1"}
   """
+  @spec exists(key(), options()) :: reply()
   def exists(key, opts \\ []), do: query(Api.exists(key, opts), opts)
 
   @doc """
@@ -134,6 +190,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.ttl("sample:missing") # => {:ok, "-2"}
   """
+  @spec ttl(key(), options()) :: reply()
   def ttl(key, opts \\ []), do: query(Api.ttl(key, opts), opts)
 
   @doc """
@@ -150,6 +207,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.pttl("sample:persistent") # => {:ok, "-1"}
   """
+  @spec pttl(key(), options()) :: reply()
   def pttl(key, opts \\ []), do: query(Api.pttl(key, opts), opts)
 
   @doc """
@@ -167,6 +225,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.persist("sample:temporary") # => {:ok, "1"}
       Rediscl.Query.ttl("sample:temporary")     # => {:ok, "-1"}
   """
+  @spec persist(key(), options()) :: reply()
   def persist(key, opts \\ []), do: query(Api.persist(key, opts), opts)
 
   @doc """
@@ -183,6 +242,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.expire("sample:key", 60) # => {:ok, "1"}
   """
+  @spec expire(key(), integer(), options()) :: reply()
   def expire(key, seconds, opts \\ []),
     do: query(Api.expire(key, seconds, opts), opts)
 
@@ -200,6 +260,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.pexpire("sample:key", 1_500) # => {:ok, "1"}
   """
+  @spec pexpire(key(), integer(), options()) :: reply()
   def pexpire(key, milliseconds, opts \\ []),
     do: query(Api.pexpire(key, milliseconds, opts), opts)
 
@@ -219,6 +280,7 @@ defmodule Rediscl.Query do
       at = System.system_time(:second) + 60
       Rediscl.Query.expire_at("sample:key", at) # => {:ok, "1"}
   """
+  @spec expire_at(key(), integer(), options()) :: reply()
   def expire_at(key, unix_seconds, opts \\ []),
     do: query(Api.expire_at(key, unix_seconds, opts), opts)
 
@@ -238,6 +300,7 @@ defmodule Rediscl.Query do
       at = System.system_time(:millisecond) + 60_000
       Rediscl.Query.pexpire_at("sample:key", at) # => {:ok, "1"}
   """
+  @spec pexpire_at(key(), integer(), options()) :: reply()
   def pexpire_at(key, unix_milliseconds, opts \\ []),
     do: query(Api.pexpire_at(key, unix_milliseconds, opts), opts)
 
@@ -257,6 +320,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.append("message", " world") # => {:ok, "11"}
       Rediscl.Query.get("message")              # => {:ok, "Hello world"}
   """
+  @spec append(key(), argument(), options()) :: reply()
   def append(key, value, opts \\ []),
     do: query(Api.append(key, value, opts), opts)
 
@@ -284,6 +348,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.set(key, "blue", opts) # => {:ok, "OK"}
       Rediscl.Query.get(key, opts)         # => {:ok, "blue"}
   """
+  @spec get(key(), options()) :: reply()
   def get(key, opts \\ []), do: query(Api.get(key, opts), opts)
 
   @doc """
@@ -308,6 +373,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.get("missing")  # => {:error, :undefined}
       Rediscl.Query.get!("missing") # raises Rediscl.Error.InvalidResponseError
   """
+  @spec get!(key(), options()) :: term()
   def get!(key, opts \\ []), do: query!(Api.get(key, opts), opts)
 
   @doc """
@@ -330,6 +396,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.get_range("greeting", 10, 20) # => {:ok, ""}
       Rediscl.Query.get_range("missing", 0, -1)   # => {:ok, ""}
   """
+  @spec get_range(key(), integer() | binary(), integer() | binary(), options()) :: reply()
   def get_range(key, start, stop, opts \\ []),
     do: query(Api.get_range(key, start, stop, opts), opts)
 
@@ -353,6 +420,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.get_set("status", "ready")   # => {:ok, "pending"}
       Rediscl.Query.get("status")                # => {:ok, "ready"}
   """
+  @spec get_set(key(), argument(), options()) :: reply()
   def get_set(key, value, opts \\ []),
     do: query(Api.get_set(key, value, opts), opts)
 
@@ -370,6 +438,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.strlen("word")    # => {:ok, "5"}
       Rediscl.Query.strlen("missing") # => {:ok, "0"}
   """
+  @spec strlen(key(), options()) :: reply()
   def strlen(key, opts \\ []), do: query(Api.strlen(key, opts), opts)
 
   @doc """
@@ -387,6 +456,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.incr("visits") # => {:ok, "1"}
   """
+  @spec incr(key(), options()) :: reply()
   def incr(key, opts \\ []), do: query(Api.incr(key, opts), opts)
 
   @doc """
@@ -409,6 +479,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.incr_by_float("balance", "0")     # => {:ok, "1.25"}
       Rediscl.Query.get("balance")                   # => {:ok, "1.25"}
   """
+  @spec incr_by_float(key(), score(), options()) :: reply()
   def incr_by_float(key, value, opts \\ []),
     do: query(Api.incr_by_float(key, value, opts), opts)
 
@@ -429,6 +500,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.incr_by("balance", -5) # => {:ok, "-5"}
   """
+  @spec incr_by(key(), integer() | binary(), options()) :: reply()
   def incr_by(key, value, opts \\ []),
     do: query(Api.incr_by(key, value, opts), opts)
 
@@ -447,6 +519,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.decr("stock") # => {:ok, "-1"}
   """
+  @spec decr(key(), options()) :: reply()
   def decr(key, opts \\ []), do: query(Api.decr(key, opts), opts)
 
   @doc """
@@ -466,6 +539,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.decr_by("credits", -5) # => {:ok, "5"}
   """
+  @spec decr_by(key(), integer() | binary(), options()) :: reply()
   def decr_by(key, decrement, opts \\ []),
     do: query(Api.decr_by(key, decrement, opts), opts)
 
@@ -489,6 +563,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.mget(["raw", "text", "null", "missing", "text"])
       # => {:ok, ["", ~s(""), "null", :undefined, ~s("")]}
   """
+  @spec mget([key()], options()) :: reply()
   def mget(keys, opts \\ []) when is_list(keys),
     do: query(Api.mget(keys, opts), opts)
 
@@ -545,6 +620,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.get(key, opts)         # => {:ok, "blue"}
       Rediscl.Query.exists(key, opts)      # => {:ok, "1"}
   """
+  @spec set(key(), argument(), options()) :: reply()
   def set(key, value, opts \\ []), do: query(Api.set(key, value, opts), opts)
 
   @doc """
@@ -561,6 +637,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.set_ex("session", 60, "active") # => {:ok, "OK"}
   """
+  @spec set_ex(key(), integer() | binary(), argument(), options()) :: reply()
   def set_ex(key, second, value, opts \\ []),
     do: query(Api.set_ex(key, second, value, opts), opts)
 
@@ -582,6 +659,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.set_nx("status", "ready")   # => {:ok, "0"}
       Rediscl.Query.get("status")               # => {:ok, "pending"}
   """
+  @spec set_nx(key(), argument(), options()) :: reply()
   def set_nx(key, value, opts \\ []),
     do: query(Api.set_nx(key, value, opts), opts)
 
@@ -605,6 +683,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.set_range("buffer", 3, "ab") # => {:ok, "5"}
       Rediscl.Query.get("buffer")                # => {:ok, <<0, 0, 0, "ab">>}
   """
+  @spec set_range(key(), integer() | binary(), argument(), options()) :: reply()
   def set_range(key, offset, value, opts \\ []),
     do: query(Api.set_range(key, offset, value, opts), opts)
 
@@ -622,6 +701,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.pset_ex("cache", 1500, "data") # => {:ok, "OK"}
   """
+  @spec pset_ex(key(), integer() | binary(), argument(), options()) :: reply()
   def pset_ex(key, milisecond, value, opts \\ []),
     do: query(Api.pset_ex(key, milisecond, value, opts), opts)
 
@@ -644,6 +724,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.get("color") # => {:ok, "blue"}
       Rediscl.Query.get("fruit") # => {:ok, "apple"}
   """
+  @spec mset([argument()], options()) :: reply()
   def mset(keys_and_values, opts \\ []) when is_list(keys_and_values),
     do: query(Api.mset(keys_and_values, opts), opts)
 
@@ -672,6 +753,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.get("city")     # => {:ok, "Paris"}
       Rediscl.Query.get("currency") # => {:error, :undefined}
   """
+  @spec mset_nx([argument()], options()) :: reply()
   def mset_nx(keys_and_values, opts \\ []) when is_list(keys_and_values),
     do: query(Api.mset_nx(keys_and_values, opts), opts)
 
@@ -693,6 +775,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.mset(["demo:b", "blue", "demo:c", "green"]) # => {:ok, "OK"}
       Rediscl.Query.del(["demo:a", "demo:b", "demo:b", "demo:c"]) # => {:ok, "2"}
   """
+  @spec del(key() | [key()], options()) :: reply()
   def del(keys, opts \\ []), do: query(Api.del(keys, opts), opts)
 
   @doc """
@@ -708,6 +791,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.llen("sample:list")
       # => {:ok, "0"}
   """
+  @spec llen(key(), options()) :: reply()
   def llen(key, opts \\ []), do: query(Api.llen(key, opts), opts)
 
   @doc """
@@ -721,6 +805,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.lindex("sample:list", -1)
       # => {:ok, "c"}
   """
+  @spec lindex(key(), integer(), options()) :: reply()
   def lindex(key, index, opts \\ []), do: query(Api.lindex(key, index, opts), opts)
 
   @doc """
@@ -736,6 +821,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.lpop("sample:list", 2)
       # => {:ok, ["a", "b"]}
   """
+  @spec lpop(key(), non_neg_integer() | nil, options()) :: reply()
   def lpop(key, count \\ nil, opts \\ []),
     do: query(Api.lpop(key, count, opts), opts)
 
@@ -752,6 +838,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.rpop("sample:list", 2)
       # => {:ok, ["c", "b"]}
   """
+  @spec rpop(key(), non_neg_integer() | nil, options()) :: reply()
   def rpop(key, count \\ nil, opts \\ []),
     do: query(Api.rpop(key, count, opts), opts)
 
@@ -767,6 +854,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.ltrim("sample:list", 0, -2)
       # => {:ok, "OK"}
   """
+  @spec ltrim(key(), integer(), integer(), options()) :: reply()
   def ltrim(key, start, stop, opts \\ []),
     do: query(Api.ltrim(key, start, stop, opts), opts)
 
@@ -783,6 +871,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.linsert("sample:list", :after, "a", "b")
       # => {:ok, "3"}
   """
+  @spec linsert(key(), :before | :after, argument(), argument(), options()) :: reply()
   def linsert(key, position, pivot, value, opts \\ []),
     do: query(Api.linsert(key, position, pivot, value, opts), opts)
 
@@ -798,6 +887,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.lpos("sample:list", "b")
       # => {:ok, "1"}
   """
+  @spec lpos(key(), argument(), options()) :: reply()
   def lpos(key, value, opts \\ []), do: query(Api.lpos(key, value, opts), opts)
 
   @doc """
@@ -819,6 +909,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.lrange(key, 0, -1, opts)
       # => {:ok, ["red", "blue", "blue"]}
   """
+  @spec lpush(key(), argument() | [argument()], options()) :: reply()
   def lpush(key, value, opts \\ []),
     do: query(Api.lpush(key, List.flatten([value]), opts), opts)
 
@@ -841,6 +932,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.lrange(key, 0, -1, opts)
       # => {:ok, ["blue", "blue", "red"]}
   """
+  @spec rpush(key(), argument() | [argument()], options()) :: reply()
   def rpush(key, value, opts \\ []),
     do: query(Api.rpush(key, List.flatten([value]), opts), opts)
 
@@ -868,6 +960,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.lrange(key, 0, -1, decoded_opts)
       # => {:ok, [%{"id" => 1}, 2]}
   """
+  @spec lrange(key(), integer() | binary(), integer() | binary(), options()) :: reply()
   def lrange(key, start, stop, opts \\ []),
     do: query(Api.lrange(key, start, stop, opts), opts)
 
@@ -892,6 +985,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.lset(key, 2, "green", opts)
       # => {:error, "index out of range"}
   """
+  @spec lset(key(), integer() | binary(), argument(), options()) :: reply()
   def lset(key, index, value, opts \\ []),
     do: query(Api.lset(key, index, value, opts), opts)
 
@@ -917,6 +1011,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.lrange(key, 0, -1, opts)
       # => {:ok, [~s({"id":2}), "blue", "red"]}
   """
+  @spec lrem(key(), integer() | binary(), argument(), options()) :: reply()
   def lrem(key, count, value, opts \\ []),
     do: query(Api.lrem(key, count, value, opts), opts)
 
@@ -933,6 +1028,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hset("sample:hash", "color", "blue")
       # => {:ok, "1"}
   """
+  @spec hset(key(), argument(), argument(), options()) :: reply()
   def hset(key, field, value, opts \\ []),
     do: query(Api.hset(key, field, value, opts), opts)
 
@@ -947,6 +1043,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hget("sample:hash", "color")
       # => {:ok, "blue"}
   """
+  @spec hget(key(), argument(), options()) :: reply()
   def hget(key, field, opts \\ []), do: query(Api.hget(key, field, opts), opts)
 
   @doc """
@@ -961,6 +1058,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hmget("sample:hash", ["color", "size", "color"])
       # => {:ok, ["blue", :undefined, "blue"]}
   """
+  @spec hmget(key(), nonempty_list(argument()), options()) :: reply()
   def hmget(key, fields, opts \\ []), do: query(Api.hmget(key, fields, opts), opts)
 
   @doc """
@@ -974,6 +1072,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hgetall("sample:hash")
       # => {:ok, ["color", "blue"]}
   """
+  @spec hgetall(key(), options()) :: reply()
   def hgetall(key, opts \\ []), do: query(Api.hgetall(key, opts), opts)
 
   @doc """
@@ -987,6 +1086,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hdel("sample:hash", ["color", "size"])
       # => {:ok, "1"}
   """
+  @spec hdel(key(), argument() | nonempty_list(argument()), options()) :: reply()
   def hdel(key, field_or_fields, opts \\ []),
     do: query(Api.hdel(key, field_or_fields, opts), opts)
 
@@ -1001,6 +1101,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hexists("sample:hash", "size")
       # => {:ok, "0"}
   """
+  @spec hexists(key(), argument(), options()) :: reply()
   def hexists(key, field, opts \\ []),
     do: query(Api.hexists(key, field, opts), opts)
 
@@ -1015,6 +1116,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hlen("sample:hash")
       # => {:ok, "1"}
   """
+  @spec hlen(key(), options()) :: reply()
   def hlen(key, opts \\ []), do: query(Api.hlen(key, opts), opts)
 
   @doc """
@@ -1027,6 +1129,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hkeys("sample:hash")
       # => {:ok, ["color"]}
   """
+  @spec hkeys(key(), options()) :: reply()
   def hkeys(key, opts \\ []), do: query(Api.hkeys(key, opts), opts)
 
   @doc """
@@ -1040,6 +1143,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hvals("sample:hash")
       # => {:ok, ["blue"]}
   """
+  @spec hvals(key(), options()) :: reply()
   def hvals(key, opts \\ []), do: query(Api.hvals(key, opts), opts)
 
   @doc """
@@ -1053,6 +1157,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hincrby("sample:hash", "score", -2)
       # => {:ok, "3"}
   """
+  @spec hincrby(key(), argument(), integer(), options()) :: reply()
   def hincrby(key, field, increment, opts \\ []),
     do: query(Api.hincrby(key, field, increment, opts), opts)
 
@@ -1067,6 +1172,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hincrbyfloat("sample:hash", "score", "0.25")
       # => {:ok, "5.25"}
   """
+  @spec hincrbyfloat(key(), argument(), binary(), options()) :: reply()
   def hincrbyfloat(key, field, increment, opts \\ []),
     do: query(Api.hincrbyfloat(key, field, increment, opts), opts)
 
@@ -1081,6 +1187,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hsetnx("sample:hash", "color", "green")
       # => {:ok, "0"}
   """
+  @spec hsetnx(key(), argument(), argument(), options()) :: reply()
   def hsetnx(key, field, value, opts \\ []),
     do: query(Api.hsetnx(key, field, value, opts), opts)
 
@@ -1097,6 +1204,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.hscan("sample:hash", ["0", "COUNT", 10])
       # => {:ok, ["0", ["color", "blue"]]}
   """
+  @spec hscan(key(), nonempty_list(binary() | integer()), options()) :: reply()
   def hscan(key, cursor_and_args, opts \\ []),
     do: query(Api.hscan(key, cursor_and_args, opts), opts)
 
@@ -1115,6 +1223,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.sadd(key, ["blue", "red"], opts) # => {:ok, "2"}
       Rediscl.Query.sadd(key, ["blue", "red"], opts) # => {:ok, "0"}
   """
+  @spec sadd(key(), argument() | [argument()], options()) :: reply()
   def sadd(key, values, opts \\ []),
     do: query(Api.sadd(key, List.flatten([values]), opts), opts)
 
@@ -1134,6 +1243,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.sadd(key, "blue", opts)          # => {:ok, "0"}
       Rediscl.Query.scard(key, opts)                 # => {:ok, "2"}
   """
+  @spec scard(key(), options()) :: reply()
   def scard(key, opts \\ []), do: query(Api.scard(key, opts), opts)
 
   @doc """
@@ -1152,6 +1262,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.sdiff(["A", "B"])     # => {:ok, ["a"]}
       Rediscl.Query.sdiff(["B", "A"], []) # => {:ok, ["b"]}
   """
+  @spec sdiff([key()], options()) :: reply()
   def sdiff(keys, opts \\ []), do: query(Api.sdiff(keys, opts), opts)
 
   @doc """
@@ -1170,6 +1281,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.sdiffstore("C", ["A", "B"]) # => {:ok, "1"}
   """
+  @spec sdiffstore(key(), [key()], options()) :: reply()
   def sdiffstore(key, keys, opts \\ []),
     do: query(Api.sdiffstore(key, keys, opts), opts)
 
@@ -1186,6 +1298,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.sinter(["A", "B"]) # => {:ok, ["shared"]}
   """
+  @spec sinter([key()], options()) :: reply()
   def sinter(keys, opts \\ []), do: query(Api.sinter(keys, opts), opts)
 
   @doc """
@@ -1204,6 +1317,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.sinterstore("C", ["A", "B"]) # => {:ok, "1"}
   """
+  @spec sinterstore(key(), [key()], options()) :: reply()
   def sinterstore(key, keys, opts \\ []),
     do: query(Api.sinterstore(key, keys, opts), opts)
 
@@ -1232,6 +1346,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.sismember(key, member, opts)      # => {:ok, "1"}
       Rediscl.Query.sismember(key, "blue", opts)      # => {:ok, "1"}
   """
+  @spec sismember(key(), argument(), options()) :: reply()
   def sismember(key, value, opts \\ []),
     do: query(Api.sismember(key, value, opts), opts)
 
@@ -1251,6 +1366,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.sadd(key, ["blue", "red"], opts) # => {:ok, "2"}
       Rediscl.Query.smembers(key, opts)              # => {:ok, ["blue", "red"]}
   """
+  @spec smembers(key(), options()) :: reply()
   def smembers(key, opts \\ []), do: query(Api.smembers(key, opts), opts)
 
   @doc """
@@ -1276,6 +1392,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.smove("A", "B", "x", []) # => {:ok, "0"}
   """
+  @spec smove(key(), key(), argument(), options()) :: reply()
   def smove(key_one, key_two, value, opts \\ []),
     do: query(Api.smove(key_one, key_two, value, opts), opts)
 
@@ -1303,6 +1420,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.spop(key, 1, opts)   # => {:ok, []}
       Rediscl.Query.spop(key, nil, opts) # => {:error, :undefined}
   """
+  @spec spop(key(), integer() | binary() | nil, options()) :: reply()
   def spop(key, count \\ nil, opts \\ []),
     do: query(Api.spop(key, count, opts), opts)
 
@@ -1332,6 +1450,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.srandmember("colors", -2) # => {:ok, ["blue", "blue"]}
       Rediscl.Query.smembers("colors")        # => {:ok, ["blue"]}
   """
+  @spec srandmember(key(), integer() | binary() | nil, options()) :: reply()
   def srandmember(key, count \\ nil, opts \\ []),
     do: query(Api.srandmember(key, count, opts), opts)
 
@@ -1361,6 +1480,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.srem(key, "blue", opts)                  # => {:ok, "1"}
       Rediscl.Query.srem(key, "blue", opts)                  # => {:ok, "0"}
   """
+  @spec srem(key(), argument() | [argument()], options()) :: reply()
   def srem(key, value_or_values, opts \\ []),
     do: query(Api.srem(key, List.flatten([value_or_values]), opts), opts)
 
@@ -1384,6 +1504,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.sscan("colors", [0, "MATCH", "bl*", "COUNT", 10])
       # => {:ok, ["0", ["blue"]]}
   """
+  @spec sscan(key(), nonempty_list(argument()), options()) :: reply()
   def sscan(key, values, opts \\ []),
     do: query(Api.sscan(key, values, opts), opts)
 
@@ -1401,6 +1522,7 @@ defmodule Rediscl.Query do
       {:ok, members} = Rediscl.Query.sunion(["A", "B"])
       Enum.sort(members) # => ["a", "b", "shared"]
   """
+  @spec sunion([key()], options()) :: reply()
   def sunion(keys, opts \\ []), do: query(Api.sunion(keys, opts), opts)
 
   @doc """
@@ -1419,6 +1541,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.sunionstore("C", ["A", "B"]) # => {:ok, "3"}
   """
+  @spec sunionstore(key(), [key()], options()) :: reply()
   def sunionstore(key, keys, opts \\ []),
     do: query(Api.sunionstore(key, keys, opts), opts)
 
@@ -1440,6 +1563,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.zadd(key, 10, member, opts) # => {:ok, "1"}
       Rediscl.Query.zadd(key, 20, member, opts) # => {:ok, "0"}
   """
+  @spec zadd(key(), score(), argument(), options()) :: reply()
   def zadd(key, score, value, opts \\ []),
     do: query(Api.zadd(key, score, value, opts), opts)
 
@@ -1459,34 +1583,45 @@ defmodule Rediscl.Query do
       Rediscl.Query.zadd(key, 10, "red", opts)  # => {:ok, "1"}
       Rediscl.Query.zcard(key, opts)            # => {:ok, "2"}
   """
+  @spec zcard(key(), options()) :: reply()
   def zcard(key, opts \\ []),
     do: query(Api.zcard(key, opts), opts)
 
   @doc """
-  Counts the members in a sorted set with scores within the given values.
+  Counts the members of a sorted set whose scores are between `min` and `max`.
+  A missing key returns `{:ok, "0"}`.
+
+  Bounds are inclusive. `"(1"` excludes the score 1, and `"-inf"` and `"+inf"`
+  mean no limit.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 1, "value2")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 2, "value3")
-      {:ok, "1"}
-      iex> Rediscl.Query.zcount("key", 1, 2)
-      {:ok, "3"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zcount("scores", 1, 2)         # => {:ok, "2"}
+      Rediscl.Query.zcount("scores", "(1", "+inf") # => {:ok, "2"}
   """
+  @spec zcount(key(), score(), score(), options()) :: reply()
   def zcount(key, min, max, opts \\ []),
     do: query(Api.zcount(key, min, max, opts), opts)
 
   @doc """
-  Increments the score of a member in a sorted set.
+  Adds `increment` to the score of a member and returns the new score as a
+  binary. A missing key or member starts at zero. A negative increment lowers
+  the score.
+
+  A map member needs `jsonable: true`, and a map key also needs `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 1, "value1")
-      {:ok, "1"}
-      iex> Rediscl.Query.zincrby("key", 5, "value1")
-      {:ok, "6"}
+
+  Suppose `"scores"` contains `"amy"` with score 1:
+
+      Rediscl.Query.zincrby("scores", 5, "amy")  # => {:ok, "6"}
+      Rediscl.Query.zincrby("scores", -2, "amy") # => {:ok, "4"}
   """
+  @spec zincrby(key(), score(), argument(), options()) :: reply()
   def zincrby(key, increment, value, opts \\ []),
     do: query(Api.zincrby(key, increment, value, opts), opts)
 
@@ -1513,6 +1648,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.zinter(["A", "B"]) # => {:ok, ["b", "c", "a"]}
   """
+  @spec zinter([key()], options()) :: reply()
   def zinter(keys, opts \\ []),
     do: query(Api.zinter(keys, opts), opts)
 
@@ -1541,22 +1677,27 @@ defmodule Rediscl.Query do
   `"b"` (5), `"c"` (5), `"a"` (8).
   `"b"` precedes `"c"` because ties are broken by member byte order.
   """
+  @spec zinterstore(key(), [key()], options()) :: reply()
   def zinterstore(key, keys, opts \\ []),
     do: query(Api.zinterstore(key, keys, opts), opts)
 
   @doc """
-  Counts the number of members in a sorted set between a given lexicographical range.
+  Counts the members of a sorted set between two values in byte order.
+  A missing key returns `{:ok, "0"}`.
+
+  Bounds are binaries: `"[b"` includes `"b"`, `"(b"` excludes it, and `"-"` and
+  `"+"` mean no limit. All members must have the same score.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zlexcount("key", "[b", "[c")
-      {:ok, "2"}
+
+  Suppose `"names"` contains `"a"`, `"b"` and `"c"`, all with score 0:
+
+      Rediscl.Query.zlexcount("names", "[b", "[c") # => {:ok, "2"}
+      Rediscl.Query.zlexcount("names", "-", "+")   # => {:ok, "3"}
   """
+  @spec zlexcount(key(), binary(), binary(), options()) :: reply()
   def zlexcount(key, min, max, opts \\ []),
     do: query(Api.zlexcount(key, min, max, opts), opts)
 
@@ -1580,180 +1721,206 @@ defmodule Rediscl.Query do
       Rediscl.Query.zadd(key, 10, "red", opts)  # => {:ok, "1"}
       Rediscl.Query.zrange(key, 0, -1, opts)    # => {:ok, ["red", "blue"]}
   """
+  @spec zrange(key(), integer() | binary(), integer() | binary(), options()) :: reply()
   def zrange(key, min, max, opts \\ []),
     do: query(Api.zrange(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by lexicographical range.
+  Returns the members of a sorted set between two values, in byte order.
+  A missing key returns `{:ok, []}`.
+
+  Bounds are binaries: `"[b"` includes `"b"`, `"(b"` excludes it, and `"-"` and
+  `"+"` mean no limit. All members must have the same score.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrangebylex("key", "[a", "[c")
-      {:ok, ["a", "b", "c"]}
+
+  Suppose `"names"` contains `"a"`, `"b"` and `"c"`, all with score 0:
+
+      Rediscl.Query.zrangebylex("names", "[a", "(c") # => {:ok, ["a", "b"]}
   """
+  @spec zrangebylex(key(), binary(), binary(), options()) :: reply()
   def zrangebylex(key, min, max, opts \\ []),
     do: query(Api.zrangebylex(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by score.
+  Returns the members whose scores are between `min` and `max`, lowest score
+  first. A missing key returns `{:ok, []}`.
+
+  Bounds are inclusive. `"(1"` excludes the score 1, and `"-inf"` and `"+inf"`
+  mean no limit.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrangebyscore("key", 0, 0)
-      {:ok, ["a", "b", "c"]}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrangebyscore("scores", 1, 2)      # => {:ok, ["amy", "bob"]}
+      Rediscl.Query.zrangebyscore("scores", "(1", 3)   # => {:ok, ["bob", "cem"]}
   """
+  @spec zrangebyscore(key(), score(), score(), options()) :: reply()
   def zrangebyscore(key, min, max, opts \\ []),
     do: query(Api.zrangebyscore(key, min, max, opts), opts)
 
   @doc """
-  Determines the index of a member in a sorted set.
+  Returns the zero-based position of a member, counted from the lowest score,
+  as a binary. A missing key or member returns `{:error, :undefined}`.
+
+  A map member needs `jsonable: true`, and a map key also needs `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrank("key", "b")
-      {:ok, "1"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrank("scores", "amy") # => {:ok, "0"}
+      Rediscl.Query.zrank("scores", "eve") # => {:error, :undefined}
   """
+  @spec zrank(key(), argument(), options()) :: reply()
   def zrank(key, value, opts \\ []),
     do: query(Api.zrank(key, value, opts), opts)
 
   @doc """
-  Removes one or more members from a sorted set.
+  Removes one member from a sorted set. Returns `{:ok, "1"}` if it was removed
+  or `{:ok, "0"}` if the key or member is missing.
+
+  A map member needs `jsonable: true`, and a map key also needs `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrem("key", "a")
-      {:ok, "1"}
+
+  Suppose `"scores"` contains `"amy"`:
+
+      Rediscl.Query.zrem("scores", "amy") # => {:ok, "1"}
+      Rediscl.Query.zrem("scores", "amy") # => {:ok, "0"}
   """
+  @spec zrem(key(), argument(), options()) :: reply()
   def zrem(key, value, opts \\ []),
     do: query(Api.zrem(key, value, opts), opts)
 
   @doc """
-  Removes all members in a sorted set between the given lexicographical range.
+  Removes the members between two values in byte order and returns the number
+  removed as a binary.
+
+  Bounds are binaries: `"[b"` includes `"b"`, `"(b"` excludes it, and `"-"` and
+  `"+"` mean no limit. All members must have the same score.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zremrangebylex("key", "[a", "[c")
-      {:ok, "3"}
+
+  Suppose `"names"` contains `"a"`, `"b"` and `"c"`, all with score 0:
+
+      Rediscl.Query.zremrangebylex("names", "[a", "(c") # => {:ok, "2"}
   """
+  @spec zremrangebylex(key(), binary(), binary(), options()) :: reply()
   def zremrangebylex(key, min, max, opts \\ []),
     do: query(Api.zremrangebylex(key, min, max, opts), opts)
 
   @doc """
-  Removes all members in a sorted set within the given indexes.
+  Removes the members between two positions, counted from the lowest score, and
+  returns the number removed as a binary. Positions start at zero and include
+  both ends. `-1` means the last member.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zremrangebyrank("key", 0, 2)
-      {:ok, "3"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zremrangebyrank("scores", 0, 1) # => {:ok, "2"}
   """
+  @spec zremrangebyrank(key(), integer() | binary(), integer() | binary(), options()) :: reply()
   def zremrangebyrank(key, min, max, opts \\ []),
     do: query(Api.zremrangebyrank(key, min, max, opts), opts)
 
   @doc """
-  Removes all members in a sorted set within the given scores.
+  Removes the members whose scores are between `min` and `max` and returns the
+  number removed as a binary.
+
+  Bounds are inclusive. `"(1"` excludes the score 1, and `"-inf"` and `"+inf"`
+  mean no limit.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zremrangebyscore("key", 0, 0)
-      {:ok, "3"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zremrangebyscore("scores", "-inf", "(3") # => {:ok, "2"}
   """
+  @spec zremrangebyscore(key(), score(), score(), options()) :: reply()
   def zremrangebyscore(key, min, max, opts \\ []),
     do: query(Api.zremrangebyscore(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by index, with scores ordered from high to low.
+  Returns members by position, highest score first. Positions start at zero and
+  include both ends. `-1` means the last member, here the lowest score.
+  A missing key returns `{:ok, []}`.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrevrange("key", 0, -1)
-      {:ok, ["c", "b", "a"]}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrevrange("scores", 0, 1) # => {:ok, ["cem", "bob"]}
   """
+  @spec zrevrange(key(), integer() | binary(), integer() | binary(), options()) :: reply()
   def zrevrange(key, min, max, opts \\ []),
     do: query(Api.zrevrange(key, min, max, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by lexicographical range, with lexicographical ranges ordered from high to low.
+  Returns the members of a sorted set between two values, in reverse byte order.
+  The upper bound `max` comes first. A missing key returns `{:ok, []}`.
+
+  Bounds are binaries: `"[b"` includes `"b"`, `"(b"` excludes it, and `"-"` and
+  `"+"` mean no limit. All members must have the same score.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrevrangebylex("key", "[c", "[a")
-      {:ok, ["c", "b", "a"]}
+
+  Suppose `"names"` contains `"a"`, `"b"` and `"c"`, all with score 0:
+
+      Rediscl.Query.zrevrangebylex("names", "[c", "(a") # => {:ok, ["c", "b"]}
   """
+  @spec zrevrangebylex(key(), binary(), binary(), options()) :: reply()
   def zrevrangebylex(key, max, min, opts \\ []),
     do: query(Api.zrevrangebylex(key, max, min, opts), opts)
 
   @doc """
-  Returns a range of members in a sorted set, by score, with scores ordered from high to low.
+  Returns the members whose scores are between `max` and `min`, highest score
+  first. The upper bound `max` comes first. A missing key returns `{:ok, []}`.
+
+  Bounds are inclusive. `"(1"` excludes the score 1, and `"-inf"` and `"+inf"`
+  mean no limit.
+
+  A map key needs both `jsonable: true` and `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrevrangebyscore("key", 0, 0)
-      {:ok, ["c", "b", "a"]}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrevrangebyscore("scores", 3, 2) # => {:ok, ["cem", "bob"]}
   """
+  @spec zrevrangebyscore(key(), score(), score(), options()) :: reply()
   def zrevrangebyscore(key, max, min, opts \\ []),
     do: query(Api.zrevrangebyscore(key, max, min, opts), opts)
 
   @doc """
-  Determines the index of a member in a sorted set, with scores ordered from high to low.
+  Returns the zero-based position of a member, counted from the highest score,
+  as a binary. A missing key or member returns `{:error, :undefined}`.
+
+  A map member needs `jsonable: true`, and a map key also needs `encode_key: true`.
 
   ## Examples
-      iex> Rediscl.Query.zadd("key", 0, "a")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "b")
-      {:ok, "1"}
-      iex> Rediscl.Query.zadd("key", 0, "c")
-      {:ok, "1"}
-      iex> Rediscl.Query.zrevrank("key", "a")
-      {:ok, "2"}
+
+  Suppose `"scores"` contains `"amy"` (1), `"bob"` (2) and `"cem"` (3):
+
+      Rediscl.Query.zrevrank("scores", "amy") # => {:ok, "2"}
   """
+  @spec zrevrank(key(), argument(), options()) :: reply()
   def zrevrank(key, value, opts \\ []),
     do: query(Api.zrevrank(key, value, opts), opts)
 
@@ -1775,6 +1942,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.zadd(key, 20, member, opts) # => {:ok, "1"}
       Rediscl.Query.zscore(key, member, opts)   # => {:ok, "20"}
   """
+  @spec zscore(key(), argument(), options()) :: reply()
   def zscore(key, value, opts \\ []),
     do: query(Api.zscore(key, value, opts), opts)
 
@@ -1802,6 +1970,7 @@ defmodule Rediscl.Query do
 
       Rediscl.Query.zunion(["A", "B"]) # => {:ok, ["x", "b", "c", "y", "a"]}
   """
+  @spec zunion([key()], options()) :: reply()
   def zunion(keys, opts \\ []),
     do: query(Api.zunion(keys, opts), opts)
 
@@ -1830,6 +1999,7 @@ defmodule Rediscl.Query do
   `"x"` (4), `"b"` (5), `"c"` (5), `"y"` (6), `"a"` (8).
   `"b"` precedes `"c"` because ties are broken by member byte order.
   """
+  @spec zunionstore(key(), [key()], options()) :: reply()
   def zunionstore(key, keys, opts \\ []),
     do: query(Api.zunionstore(key, keys, opts), opts)
 
@@ -1845,6 +2015,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.zscan("scores", [0, "MATCH", "a*"])
       # => {:ok, ["0", ["alice", "1"]]}
   """
+  @spec zscan(key(), nonempty_list(argument()), options()) :: reply()
   def zscan(key, values, opts \\ []),
     do: query(Api.zscan(key, values, opts), opts)
 
@@ -1852,8 +2023,9 @@ defmodule Rediscl.Query do
   Runs a list of prebuilt commands and returns `{:ok, values}` in command
   order. This legacy interface drops each reply's `:ok` or `:error` tag.
   An error message looks like a successful value, and a missing GET appears
-  as `:undefined`. Use `pipe_results/1` or `pipe_results/2` to keep the tags
-  and handle a driver error separately.
+  as `:undefined`. A connection error raises, because there is no reply list.
+  Use `pipe_results/1` or `pipe_results/2` to keep the tags and handle a
+  connection error separately.
 
   ## Examples
 
@@ -1863,6 +2035,7 @@ defmodule Rediscl.Query do
       Rediscl.Query.pipe(commands)         # => {:ok, [:undefined, "0"]}
       Rediscl.Query.pipe_results(commands) # => {:ok, [{:ok, :undefined}, {:ok, "0"}]}
   """
+  @spec pipe([list()]) :: {:ok, [term()]}
   def pipe(queries) when is_list(queries),
     do: parse_response(Work.query_pipe(queries), :pipe)
 
@@ -1915,12 +2088,12 @@ defmodule Rediscl.Query do
   #   do: Work.query([method, key]) |> parse_response
 
   @doc false
-  @spec query(List.t(), Keyword.t()) :: {:ok, any}
+  @spec query(list(), keyword()) :: {:ok, any}
   defp query(command, opts \\ []) when is_list(command),
     do: parse_response(Work.query(command, Keyword.get(opts, :deadline)), opts)
 
   @doc false
-  @spec query!(List.t(), Keyword.t()) :: any()
+  @spec query!(list(), keyword()) :: any()
   defp query!(command, opts) when is_list(command) do
     case query(command, opts) do
       {:ok, response} ->
@@ -1963,7 +2136,7 @@ defmodule Rediscl.Query do
   end
 
   @doc """
-  Delegates to `pipe/1`. Pass a list of command vectors, not a keyword list.
+  Runs a pipeline like `pipe/1`. Pass a list of command vectors, not a keyword list.
   The result is `{:ok, values}`, not a struct. Per-command status tags are
   lost. Use `pipe_results/1` to keep them.
 
@@ -1974,7 +2147,7 @@ defmodule Rediscl.Query do
       commands = Rediscl.Query.Pipe.build_ordered(get: "message", get: "message")
       Rediscl.Query.run_pipe(commands) # => {:ok, ["blue", "blue"]}
   """
-  @spec run_pipe(List.t()) :: {:ok, __MODULE__.Pipe.t()}
+  @spec run_pipe([list()]) :: {:ok, [term()]}
   def run_pipe(pipes) do
     __MODULE__.pipe(pipes)
   end

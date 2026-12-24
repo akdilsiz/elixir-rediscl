@@ -61,7 +61,7 @@ defmodule Rediscl.RESP2Test do
       assert RESP2.feed(RESP2.new(), wire) == {:ok, expected, ""}
 
       for split <- 0..(byte_size(wire) - 1) do
-        <<prefix::binary-size(split), suffix::binary>> = wire
+        {prefix, suffix} = :erlang.split_binary(wire, split)
         assert {:more, state} = RESP2.feed(RESP2.new(), prefix)
         assert RESP2.feed(state, suffix) == {:ok, expected, ""}
       end
@@ -133,7 +133,7 @@ defmodule Rediscl.RESP2Test do
 
   test "keeps the original integer text for pool queries" do
     for text <- ["0", "+007", "-12"], split <- 1..(byte_size(text) + 2) do
-      <<first::binary-size(split), rest::binary>> = ":" <> text <> "\r\n"
+      {first, rest} = :erlang.split_binary(":" <> text <> "\r\n", split)
       assert {:more, state} = RESP2.feed(RESP2.new_query(), first)
       assert RESP2.feed(state, rest) == {:ok, {:bulk, text}, ""}
     end
@@ -305,7 +305,7 @@ defmodule Rediscl.RESP2Test do
 
   defp feed_bytes(wire) do
     initial_size = byte_size(wire) - 1
-    <<initial::binary-size(initial_size), last::binary>> = wire
+    {initial, last} = :erlang.split_binary(wire, initial_size)
 
     state =
       for <<byte <- initial>>, reduce: RESP2.new() do

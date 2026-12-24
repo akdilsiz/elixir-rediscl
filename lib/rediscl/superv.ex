@@ -9,6 +9,7 @@ defmodule Rediscl.Superv do
     Supervisor.start_link(__MODULE__, conf, name: __MODULE__)
   end
 
+  @impl true
   def init(conf) do
     children = [pool_child(conf, Keyword.get(conf, :worker_module))]
 

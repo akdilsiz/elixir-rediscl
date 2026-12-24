@@ -2,14 +2,53 @@ defmodule Rediscl.Connection do
   @moduledoc """
   Provides a caller-bound Redis connection outside the shared pool.
 
-  Set `:rediscl, :isolated_limit` to a positive integer to enable it.
-  The deadline uses the current VM's monotonic millisecond clock.
+  Use it when a connection's own state matters, such as its client name. It is
+  off by default. Set the number of scopes that can be open at once:
+
+      config :rediscl, isolated_limit: 2
+
+  Each scope opens a new connection with the pool's host, port, password and
+  database, and closes it when the callback ends:
+
+      deadline = System.monotonic_time(:millisecond) + 2_000
+
+      Rediscl.Connection.with_isolated([deadline: deadline], fn conn ->
+        {:ok, "OK"} = Rediscl.Connection.set_name(conn, "report-job")
+        {:ok, "report-job"} = Rediscl.Connection.get_name(conn)
+        :done
+      end)
+      # => {:ok, :done}
+
+  ## Rules
+
+    * `:deadline` is required. It is an absolute time on this VM's monotonic
+      millisecond clock and covers the whole scope.
+    * Only the process that opened the scope can use `conn`, and only inside the
+      callback.
+    * After the first error the connection stays closed, and `with_isolated/2`
+      returns that error instead of the callback's value.
   """
 
   alias Rediscl.Connection.Owner
 
   @supervisor Rediscl.Connection.Supervisor
+
+  @typedoc "A connection handle that is valid only inside its callback."
   @opaque t :: {__MODULE__, pid(), reference()}
+
+  @typedoc """
+  Why a scope or one of its commands failed.
+
+    * `:disabled` - `:isolated_limit` is not a positive integer
+    * `:busy` - every scope is already in use
+    * `:closed` - the scope has ended or its connection was lost
+    * `:not_owner` - another process used `conn`
+    * `:deadline_exceeded` - the deadline passed
+    * `:connection_failed` - the connection could not be opened or prepared
+    * `:outcome_unknown` - the command was sent, but its reply was lost
+    * `:close_failed` - the connection did not confirm that it closed
+    * `{:redis, message}` - the server returned an error
+  """
   @type reason ::
           :disabled
           | :busy
@@ -22,7 +61,16 @@ defmodule Rediscl.Connection do
           | {:redis, binary()}
   @type result(value) :: {:ok, value} | {:error, reason()}
 
-  @doc "Runs the callback in the caller after PONG and closes the connection on exit."
+  @doc """
+  Opens a connection, runs `callback` with it and closes it.
+
+  The callback runs in the calling process after the server has answered `PING`.
+  Returns `{:ok, value}` with the callback's value, or `{:error, reason}`. If the
+  callback raises, the connection is closed and the exception continues.
+
+  Raises `ArgumentError` unless `options` contains exactly one integer
+  `:deadline`.
+  """
   @spec with_isolated(keyword(), (t() -> value)) :: result(value) when value: term()
   def with_isolated(options, callback) when is_function(callback, 1) do
     deadline = deadline!(options)
@@ -58,11 +106,14 @@ defmodule Rediscl.Connection do
   @spec client_id(t()) :: result(binary())
   def client_id(conn), do: command(conn, :client_id)
 
-  @doc "Returns the client name or nil if unset."
+  @doc "Returns the connection's client name, or `nil` if it is not set."
   @spec get_name(t()) :: result(binary() | nil)
   def get_name(conn), do: command(conn, :get_name)
 
-  @doc "Sets the client name on the dedicated connection."
+  @doc """
+  Sets the client name on the dedicated connection and returns `{:ok, "OK"}`.
+  The server rejects names with spaces, and that error ends the scope.
+  """
   @spec set_name(t(), binary()) :: result(binary())
   def set_name(conn, name) when is_binary(name), do: command(conn, {:set_name, name})
 
