@@ -1,6 +1,7 @@
 # Rediscl — Elixir Client for Valkey and Redis
 
-Rediscl provides connection pooling and pipelining for standalone Valkey and Redis servers.
+A client for one standalone Valkey or Redis server, with a connection pool and
+pipelines.
 
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/e9745bb88358444c9ffc1d11d0340edf)](https://app.codacy.com/gh/akdilsiz/elixir-rediscl/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![CircleCI](https://circleci.com/gh/akdilsiz/elixir-rediscl/tree/master.svg?style=svg)](https://circleci.com/gh/akdilsiz/elixir-rediscl/tree/master)
@@ -80,7 +81,7 @@ dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 1.4.1"}
+    {:rediscl, "~> 1.4.2"}
   ]
 end
 ```

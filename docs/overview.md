@@ -20,7 +20,7 @@ Add Rediscl to `mix.exs` and run `mix deps.get`:
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 1.4.1"}
+    {:rediscl, "~> 1.4.2"}
   ]
 end
 ```

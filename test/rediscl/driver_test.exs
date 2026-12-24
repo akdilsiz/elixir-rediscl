@@ -250,7 +250,7 @@ defmodule Rediscl.DriverTest do
 
     active = command(driver, ["INCR", "counter"])
     expect_wire(peer, @incr)
-    send(driver, {:deadline, make_ref()})
+    send(driver, {:timeout, make_ref(), :deadline})
     send(driver, {:tcp, peer, ":99\r\n"})
     send(driver, {:tcp_closed, peer})
     send(driver, {:tcp_error, peer, :econnreset})
@@ -263,6 +263,27 @@ defmodule Rediscl.DriverTest do
     assert :ok = Driver.close(driver)
     assert {:error, :closed} = :gen_tcp.recv(peer, 0, @wait)
     assert_no_connection(listener)
+  end
+
+  test "applies each deadline when an earlier call left a shorter or longer timer" do
+    for {first, second} <- [{100, 400}, {@wait, 200}] do
+      {driver, peer, listener} = open_connection()
+      down = Process.monitor(driver)
+
+      answered = command(driver, ["GET", "alpha"], now() + first)
+      expect_wire(peer, @get)
+      assert :ok = :gen_tcp.send(peer, "+first\r\n")
+      expect_result(answered, {:ok, {:simple, "first"}})
+
+      expires_at = now() + second
+      pending = command(driver, ["INCR", "counter"], expires_at)
+      expect_wire(peer, @incr)
+      expect_result(pending, {:error, :outcome_unknown})
+      assert now() in expires_at..(expires_at + div(@wait, 2))
+      assert_receive {:DOWN, ^down, :process, ^driver, :normal}, @wait
+      assert {:error, :closed} = :gen_tcp.recv(peer, 0, @wait)
+      assert_no_connection(listener)
+    end
   end
 
   test "keeps one connection working beyond the deliveries of one arm" do
@@ -618,6 +639,49 @@ defmodule Rediscl.DriverTest do
       assert :ok = :gen_tcp.close(peer)
     end
 
+    test "keeps a timer that fires in time and replaces one that fires too late" do
+      {%{socket: socket} = state, peer} = callback_connection()
+      assert :ok = :inet.setopts(socket, active: 100)
+      start = now()
+
+      call = fn state, expires_at ->
+        event = {:command, ["INCR", "counter"], expires_at}
+        assert {:noreply, pending} = Driver.handle_call(event, {self(), make_ref()}, state)
+        expect_wire(peer, @incr)
+        pending
+      end
+
+      answer = fn pending ->
+        assert :ok = :gen_tcp.send(peer, ":8\r\n")
+        assert_receive {:tcp, ^socket, ":8\r\n"} = event, @wait
+        assert {:noreply, %{request: nil} = idle} = Driver.handle_info(event, pending)
+        idle
+      end
+
+      assert %{timer: {timer, _}} = first = call.(state, start + 20_000)
+      assert %{timer: {^timer, _}} = second = call.(answer.(first), start + 30_000)
+
+      # The kept timer fires early for this request, so it moves on.
+      event = {:timeout, timer, :deadline}
+      assert {:noreply, %{timer: {moved, _}} = second} = Driver.handle_info(event, second)
+      assert moved != timer
+      assert Process.read_timer(moved) in 20_001..30_000
+
+      assert %{timer: {short, _}} = third = call.(answer.(second), start + 10_000)
+      assert short != moved
+      assert Process.read_timer(moved) == false
+      assert Process.read_timer(short) in 1..10_000
+
+      # A cancelled timer changes nothing. The current one ends without a request.
+      idle = answer.(third)
+      assert Driver.handle_info({:timeout, moved, :deadline}, idle) == {:noreply, idle}
+      event = {:timeout, short, :deadline}
+      assert {:noreply, %{timer: nil, request: nil}} = Driver.handle_info(event, idle)
+
+      assert :ok = Driver.terminate(:normal, idle)
+      assert :ok = :gen_tcp.close(peer)
+    end
+
     test "discards an otherwise valid reply once a pending request has expired" do
       {idle, peer} = callback_connection()
       {pending, tag} = pending_callback(idle, now() - 1)
@@ -849,12 +913,10 @@ defmodule Rediscl.DriverTest do
   defp pending_callback(state, expires_at) do
     tag = make_ref()
     ref = Process.monitor(self())
-    timer = Process.send_after(self(), {:deadline, ref}, 20_000)
 
     request = %{
       from: {self(), tag},
       ref: ref,
-      timer: timer,
       deadline: expires_at,
       parser: RESP2.new()
     }
