@@ -26,6 +26,12 @@ defmodule Rediscl.Query.Api do
 
   import Rediscl.Query.Util, only: [to_jstring: 2]
 
+  @typedoc """
+  A score, an increment or a score bound, for example `10`, `1.5`, `"(10"` or
+  `"-inf"`.
+  """
+  @type score :: number() | binary()
+
   @doc """
   Prepends the supplied command name to its arguments in order.
 
@@ -36,7 +42,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.command("ECHO", ["hello"]) ==
         ["ECHO", "hello"]
   """
-  @spec command(String.t(), List.t(), Keyword.t()) :: List.t()
+  @spec command(String.t(), list(), keyword()) :: list()
   def command(command, key_or_keys, opts \\ []) do
     [command] ++
       if Keyword.get(opts, :jsonable, false) do
@@ -56,7 +62,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.command("PING") ==
         ["PING"]
   """
-  @spec command(String.t()) :: List.t()
+  @spec command(String.t()) :: list()
   def command(command) do
     [command]
   end
@@ -69,7 +75,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.exists("item") ==
         ["EXISTS", "item"]
   """
-  @spec exists(String.t() | List.t() | Map.t(), Keyword.t()) :: List.t()
+  @spec exists(String.t() | list() | map(), keyword()) :: list()
   def exists(key, opts \\ []) do
     [
       "EXISTS",
@@ -184,8 +190,8 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.append("title", "!") ==
         ["APPEND", "title", "!"]
   """
-  @spec append(String.t() | List.t() | Map.t(), String.t() | List.t() | Map.t(), Keyword.t()) ::
-          List.t()
+  @spec append(String.t() | list() | map(), String.t() | list() | map(), keyword()) ::
+          list()
   def append(key, value, opts \\ []) do
     [
       "APPEND",
@@ -213,8 +219,8 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.set("color", "blue") ==
         ["SET", "color", "blue"]
   """
-  @spec set(String.t() | List.t() | Map.t(), String.t() | List.t() | Map.t(), Keyword.t()) ::
-          List.t()
+  @spec set(String.t() | list() | map(), String.t() | list() | map(), keyword()) ::
+          list()
   def set(key, value, opts \\ []) do
     [
       "SET",
@@ -242,12 +248,12 @@ defmodule Rediscl.Query.Api do
         ["SETEX", "color", 30, "blue"]
   """
   @spec set_ex(
-          String.t() | List.t() | Map.t(),
-          Integer.t(),
-          String.t() | List.t() | Map.t() | Integer.t(),
-          Keyword.t()
+          String.t() | list() | map(),
+          integer(),
+          String.t() | list() | map() | integer(),
+          keyword()
         ) ::
-          List.t()
+          list()
   def set_ex(key, second, value, opts \\ []) do
     [
       "SETEX",
@@ -276,11 +282,11 @@ defmodule Rediscl.Query.Api do
         ["SETNX", "color", "blue"]
   """
   @spec set_nx(
-          String.t() | List.t() | Map.t(),
-          String.t() | List.t() | Map.t() | Integer.t(),
-          Keyword.t()
+          String.t() | list() | map(),
+          String.t() | list() | map() | integer(),
+          keyword()
         ) ::
-          List.t()
+          list()
   def set_nx(key, value, opts \\ []) do
     [
       "SETNX",
@@ -308,12 +314,12 @@ defmodule Rediscl.Query.Api do
         ["SETRANGE", "title", 2, "ab"]
   """
   @spec set_range(
-          String.t() | List.t() | Map.t(),
-          Integer.t(),
-          String.t() | List.t() | Map.t(),
-          Keyword.t()
+          String.t() | list() | map(),
+          integer(),
+          String.t() | list() | map(),
+          keyword()
         ) ::
-          List.t()
+          list()
   def set_range(key, offset, value, opts \\ []) do
     [
       "SETRANGE",
@@ -341,7 +347,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.pset_ex("color", 500, "blue") ==
         ["PSETEX", "color", 500, "blue"]
   """
-  @spec pset_ex(String.t(), Integer.t(), String.t() | Integer.t(), Keyword.t()) :: List.t()
+  @spec pset_ex(String.t() | map(), integer(), String.t() | integer(), keyword()) :: list()
   def pset_ex(key, milisecond, value, opts \\ []) do
     [
       "PSETEX",
@@ -368,7 +374,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.get("color") ==
         ["GET", "color"]
   """
-  @spec get(String.t(), Keyword.t()) :: List.t()
+  @spec get(String.t() | map(), keyword()) :: list()
   def get(key, opts \\ []) do
     [
       "GET",
@@ -388,7 +394,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.get_range("title", 0, 3) ==
         ["GETRANGE", "title", 0, 3]
   """
-  @spec get_range(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec get_range(String.t() | map(), integer(), integer(), keyword()) :: list()
   def get_range(key, start, stop, opts \\ []) do
     [
       "GETRANGE",
@@ -412,7 +418,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.get_set("color", "red") ==
         ["GETSET", "color", "red"]
   """
-  @spec get_set(String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec get_set(String.t() | map(), String.t(), keyword()) :: list()
   def get_set(key, value, opts \\ []) do
     [
       "GETSET",
@@ -438,7 +444,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.strlen("color") ==
         ["STRLEN", "color"]
   """
-  @spec strlen(String.t(), Keyword.t()) :: List.t()
+  @spec strlen(String.t() | map(), keyword()) :: list()
   def strlen(key, opts \\ []) do
     [
       "STRLEN",
@@ -458,7 +464,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.incr("visits") ==
         ["INCR", "visits"]
   """
-  @spec incr(String.t(), Keyword.t()) :: List.t()
+  @spec incr(String.t() | map(), keyword()) :: list()
   def incr(key, opts \\ []) do
     [
       "INCR",
@@ -479,7 +485,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.incr_by("visits", 3) ==
         ["INCRBY", "visits", 3]
   """
-  @spec incr_by(String.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec incr_by(String.t() | map(), integer(), keyword()) :: list()
   def incr_by(key, value, opts \\ []) do
     [
       "INCRBY",
@@ -502,7 +508,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.incr_by_float("price", "0.25") ==
         ["INCRBYFLOAT", "price", "0.25"]
   """
-  @spec incr_by_float(String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec incr_by_float(String.t() | map(), String.t(), keyword()) :: list()
   def incr_by_float(key, value, opts \\ []) do
     [
       "INCRBYFLOAT",
@@ -524,7 +530,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.decr("stock") ==
         ["DECR", "stock"]
   """
-  @spec decr(String.t(), Keyword.t()) :: List.t()
+  @spec decr(String.t() | map(), keyword()) :: list()
   def decr(key, opts \\ []) do
     [
       "DECR",
@@ -545,7 +551,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.decr_by("stock", 2) ==
         ["DECRBY", "stock", 2]
   """
-  @spec decr_by(String.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec decr_by(String.t() | map(), integer(), keyword()) :: list()
   def decr_by(key, decrement, opts \\ []) do
     [
       "DECRBY",
@@ -569,7 +575,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.mset(["a", 1, "b", 2]) ==
         ["MSET", "a", 1, "b", 2]
   """
-  @spec mset(List.t(), Keyword.t()) :: List.t()
+  @spec mset(list(), keyword()) :: list()
   def mset(keys_and_values, opts \\ []) do
     ["MSET"] ++
       if Keyword.get(opts, :jsonable, false) do
@@ -589,7 +595,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.mset_nx(["a", 1, "b", 2]) ==
         ["MSETNX", "a", 1, "b", 2]
   """
-  @spec mset_nx(List.t(), Keyword.t()) :: List.t()
+  @spec mset_nx(list(), keyword()) :: list()
   def mset_nx(keys_and_values, opts \\ []) do
     ["MSETNX"] ++
       if Keyword.get(opts, :jsonable, false) do
@@ -608,7 +614,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.mget(["a", "b"]) ==
         ["MGET", "a", "b"]
   """
-  @spec mget(List.t(), Keyword.t()) :: List.t()
+  @spec mget(list(), keyword()) :: list()
   def mget(keys, opts \\ []) do
     ["MGET"] ++
       if Keyword.get(opts, :jsonable, false) do
@@ -628,7 +634,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.del(["a", "b"]) ==
         ["DEL", "a", "b"]
   """
-  @spec del(List.t() | Map.t() | String.t(), Keyword.t()) :: List.t()
+  @spec del(list() | map() | String.t(), keyword()) :: list()
   def del(keys, opts \\ []) do
     del_q(keys, opts)
   end
@@ -768,7 +774,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.lpush("queue", ["a", "b"]) ==
         ["LPUSH", "queue", "a", "b"]
   """
-  @spec lpush(String.t(), List.t(), Keyword.t()) :: List.t()
+  @spec lpush(String.t() | map(), list(), keyword()) :: list()
   def lpush(key, values, opts \\ []) do
     [
       "LPUSH",
@@ -796,7 +802,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.rpush("queue", ["a", "b"]) ==
         ["RPUSH", "queue", "a", "b"]
   """
-  @spec rpush(String.t(), List.t(), Keyword.t()) :: List.t()
+  @spec rpush(String.t() | map(), list(), keyword()) :: list()
   def rpush(key, values, opts \\ []) do
     [
       "RPUSH",
@@ -823,7 +829,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.lset("queue", 1, "job") ==
         ["LSET", "queue", 1, "job"]
   """
-  @spec lset(String.t(), Integer.t(), String.t()) :: List.t()
+  @spec lset(String.t() | map(), integer(), String.t() | integer() | map(), keyword()) :: list()
   def lset(key, index, value, opts \\ []) do
     [
       "LSET",
@@ -850,13 +856,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.lrange("queue", 0, -1) ==
         ["LRANGE", "queue", 0, -1]
   """
-  @spec lrange(
-          String.t() | List.t() | Map.t(),
-          Integer.t(),
-          Integer.t(),
-          Keyword.t()
-        ) ::
-          List.t()
+  @spec lrange(String.t() | list() | map(), integer(), integer(), keyword()) :: list()
   def lrange(key, start, stop, opts \\ []) do
     [
       "LRANGE",
@@ -880,7 +880,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.lrem("queue", -1, "job") ==
         ["LREM", "queue", -1, "job"]
   """
-  @spec lrem(String.t(), Integer.t(), String.t(), Keyword.t()) :: List.t()
+  @spec lrem(String.t() | map(), integer(), String.t() | integer() | map(), keyword()) :: list()
   def lrem(key, count, value, opts \\ []) do
     [
       "LREM",
@@ -899,7 +899,8 @@ defmodule Rediscl.Query.Api do
     ]
   end
 
-  @typep hash_arg() :: binary() | integer() | map()
+  @typedoc "A hash field or value. A map needs `jsonable: true`."
+  @type hash_arg :: binary() | integer() | map()
 
   @doc """
   Builds `HSET` for one field and value.
@@ -1084,8 +1085,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sadd("tags", ["a", "b"]) ==
         ["SADD", "tags", "a", "b"]
   """
-  @spec sadd(String.t() | List.t() | Map.t(), String.t() | List.t() | Map.t(), Keyword.t()) ::
-          List.t()
+  @spec sadd(String.t() | list() | map(), list(), keyword()) :: list()
   def sadd(key, values, opts \\ []) do
     [
       "SADD",
@@ -1111,7 +1111,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.scard("tags") ==
         ["SCARD", "tags"]
   """
-  @spec scard(String.t() | List.t() | Map.t(), Keyword.t()) :: List.t()
+  @spec scard(String.t() | list() | map(), keyword()) :: list()
   def scard(key, opts \\ []) do
     [
       "SCARD",
@@ -1132,7 +1132,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sdiff(["a", "b"]) ==
         ["SDIFF", "a", "b"]
   """
-  @spec sdiff(List.t(), Keyword.t()) :: List.t()
+  @spec sdiff(list(), keyword()) :: list()
   def sdiff(keys, opts \\ []) do
     ["SDIFF"] ++
       if Keyword.get(opts, :jsonable, false) do
@@ -1152,7 +1152,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sdiffstore("out", ["a", "b"]) ==
         ["SDIFFSTORE", "out", "a", "b"]
   """
-  @spec sdiffstore(String.t() | List.t() | Map.t(), List.t(), Keyword.t()) :: List.t()
+  @spec sdiffstore(String.t() | list() | map(), list(), keyword()) :: list()
   def sdiffstore(key, keys, opts \\ []) do
     [
       "SDIFFSTORE",
@@ -1179,7 +1179,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sinter(["a", "b"]) ==
         ["SINTER", "a", "b"]
   """
-  @spec sinter(List.t(), Keyword.t()) :: List.t()
+  @spec sinter(list(), keyword()) :: list()
   def sinter(keys, opts \\ []) do
     ["SINTER"] ++
       if Keyword.get(opts, :jsonable, false) do
@@ -1198,7 +1198,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sinterstore("out", ["a", "b"]) ==
         ["SINTERSTORE", "out", "a", "b"]
   """
-  @spec sinterstore(String.t() | Map.t() | List.t(), List.t(), Keyword.t()) :: List.t()
+  @spec sinterstore(String.t() | map() | list(), list(), keyword()) :: list()
   def sinterstore(key, keys, opts \\ []) do
     [
       "SINTERSTORE",
@@ -1225,7 +1225,8 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sismember("tags", "red") ==
         ["SISMEMBER", "tags", "red"]
   """
-  @spec sismember(String.t() | List.t() | Map.t(), String.t(), Keyword.t()) :: List.t()
+  @spec sismember(String.t() | list() | map(), String.t() | integer() | map(), keyword()) ::
+          list()
   def sismember(key, value, opts \\ []) do
     [
       "SISMEMBER",
@@ -1251,7 +1252,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.smembers("tags") ==
         ["SMEMBERS", "tags"]
   """
-  @spec smembers(String.t() | List.t() | Map.t(), Keyword.t()) :: List.t()
+  @spec smembers(String.t() | list() | map(), keyword()) :: list()
   def smembers(key, opts \\ []) do
     [
       "SMEMBERS",
@@ -1275,11 +1276,11 @@ defmodule Rediscl.Query.Api do
         ["SMOVE", "new", "done", "job"]
   """
   @spec smove(
-          String.t() | List.t() | Map.t(),
-          String.t() | List.t() | Map.t(),
-          String.t() | List.t() | Map.t(),
-          Keyword.t()
-        ) :: List.t()
+          String.t() | list() | map(),
+          String.t() | list() | map(),
+          String.t() | list() | map(),
+          keyword()
+        ) :: list()
   def smove(key_one, key_two, value, opts \\ []) do
     [
       "SMOVE",
@@ -1315,7 +1316,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.spop("tags", 2) ==
         ["SPOP", "tags", 2]
   """
-  @spec spop(String.t() | List.t() | Map.t(), Integer.t() | nil, Keyword.t()) :: List.t()
+  @spec spop(String.t() | list() | map(), integer() | nil, keyword()) :: list()
   def spop(key, count \\ nil, opts \\ []) do
     spop(key, count, opts, :in)
   end
@@ -1364,8 +1365,8 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.srandmember("tags", nil, jsonable: true) ==
         ["SRANDMEMBER", "tags"]
   """
-  @spec srandmember(String.t() | List.t() | Map.t(), Integer.t() | nil, Keyword.t()) ::
-          List.t()
+  @spec srandmember(String.t() | list() | map(), integer() | nil, keyword()) ::
+          list()
   def srandmember(key, count \\ nil, opts \\ []) do
     srandmember_q(key, count, opts)
   end
@@ -1403,12 +1404,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.srem("tags", ["a", "b"]) ==
         ["SREM", "tags", "a", "b"]
   """
-  @spec srem(
-          String.t() | List.t() | Map.t(),
-          String.t() | List.t() | Map.t(),
-          Keyword.t()
-        ) ::
-          List.t()
+  @spec srem(String.t() | list() | map(), list(), keyword()) :: list()
   def srem(key, value_or_values, opts \\ []) do
     [
       "SREM",
@@ -1436,8 +1432,8 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sscan("tags", [0, "COUNT", 5]) ==
         ["SSCAN", "tags", 0, "COUNT", 5]
   """
-  @spec sscan(String.t() | Integer.t() | List.t() | Map.t(), List.t(), Keyword.t()) ::
-          List.t()
+  @spec sscan(String.t() | integer() | list() | map(), list(), keyword()) ::
+          list()
   def sscan(key, values, opts \\ []) do
     [
       "SSCAN",
@@ -1468,7 +1464,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sunion(["a", "b"]) ==
         ["SUNION", "a", "b"]
   """
-  @spec sunion(List.t(), Keyword.t()) :: List.t()
+  @spec sunion(list(), keyword()) :: list()
   def sunion(keys, opts \\ []) do
     ["SUNION"] ++
       if Keyword.get(opts, :jsonable, false) do
@@ -1488,7 +1484,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.sunionstore("out", ["a", "b"]) ==
         ["SUNIONSTORE", "out", "a", "b"]
   """
-  @spec sunionstore(String.t() | List.t() | Map.t(), List.t(), Keyword.t()) :: List.t()
+  @spec sunionstore(String.t() | list() | map(), list(), keyword()) :: list()
   def sunionstore(key, keys, opts \\ []) do
     [
       "SUNIONSTORE",
@@ -1517,7 +1513,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zadd("scores", 8, "amy") ==
         ["ZADD", "scores", 8, "amy"]
   """
-  @spec zadd(String.t(), Integer.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zadd(String.t() | map(), score(), String.t() | integer() | map(), keyword()) :: list()
   def zadd(key, score, value, opts \\ []) do
     [
       "ZADD",
@@ -1544,7 +1540,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zcard("scores") ==
         ["ZCARD", "scores"]
   """
-  @spec zcard(String.t(), Keyword.t()) :: List.t()
+  @spec zcard(String.t() | map(), keyword()) :: list()
   def zcard(key, opts \\ []) do
     [
       "ZCARD",
@@ -1565,7 +1561,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zcount("scores", 5, 10) ==
         ["ZCOUNT", "scores", 5, 10]
   """
-  @spec zcount(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec zcount(String.t() | map(), score(), score(), keyword()) :: list()
   def zcount(key, min, max, opts \\ []) do
     [
       "ZCOUNT",
@@ -1589,7 +1585,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zincrby("scores", 2, "amy") ==
         ["ZINCRBY", "scores", 2, "amy"]
   """
-  @spec zincrby(String.t(), Integer.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zincrby(String.t() | map(), score(), String.t() | integer() | map(), keyword()) :: list()
   def zincrby(key, increment, value, opts \\ []) do
     [
       "ZINCRBY",
@@ -1618,7 +1614,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zinter(["a", "b"]) ==
         ["ZINTER", 2, "a", "b"]
   """
-  @spec zinter(List.t(), Keyword.t()) :: List.t()
+  @spec zinter(list(), keyword()) :: list()
   def zinter(keys, opts \\ []) do
     [
       "ZINTER",
@@ -1641,7 +1637,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zinterstore("out", ["a", "b"]) ==
         ["ZINTERSTORE", "out", 2, "a", "b"]
   """
-  @spec zinterstore(String.t() | List.t() | Map.t(), List.t(), Keyword.t()) :: List.t()
+  @spec zinterstore(String.t() | list() | map(), list(), keyword()) :: list()
   def zinterstore(key, keys, opts \\ []) do
     [
       "ZINTERSTORE",
@@ -1669,7 +1665,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zlexcount("names", "[a", "(d") ==
         ["ZLEXCOUNT", "names", "[a", "(d"]
   """
-  @spec zlexcount(String.t(), String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zlexcount(String.t() | map(), String.t(), String.t(), keyword()) :: list()
   def zlexcount(key, min, max, opts \\ []) do
     [
       "ZLEXCOUNT",
@@ -1692,7 +1688,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrange("scores", 0, 4) ==
         ["ZRANGE", "scores", 0, 4]
   """
-  @spec zrange(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec zrange(String.t() | map(), integer(), integer(), keyword()) :: list()
   def zrange(key, min, max, opts \\ []) do
     [
       "ZRANGE",
@@ -1716,7 +1712,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrangebylex("names", "[a", "(d") ==
         ["ZRANGEBYLEX", "names", "[a", "(d"]
   """
-  @spec zrangebylex(String.t(), String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zrangebylex(String.t() | map(), String.t(), String.t(), keyword()) :: list()
   def zrangebylex(key, min, max, opts \\ []) do
     [
       "ZRANGEBYLEX",
@@ -1739,7 +1735,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrangebyscore("scores", 5, 10) ==
         ["ZRANGEBYSCORE", "scores", 5, 10]
   """
-  @spec zrangebyscore(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec zrangebyscore(String.t() | map(), score(), score(), keyword()) :: list()
   def zrangebyscore(key, min, max, opts \\ []) do
     [
       "ZRANGEBYSCORE",
@@ -1763,7 +1759,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrank("scores", "amy") ==
         ["ZRANK", "scores", "amy"]
   """
-  @spec zrank(String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zrank(String.t() | map(), String.t() | integer() | map(), keyword()) :: list()
   def zrank(key, value, opts \\ []) do
     [
       "ZRANK",
@@ -1790,7 +1786,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrem("scores", "amy") ==
         ["ZREM", "scores", "amy"]
   """
-  @spec zrem(String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zrem(String.t() | map(), String.t() | integer() | map(), keyword()) :: list()
   def zrem(key, value, opts \\ []) do
     [
       "ZREM",
@@ -1817,7 +1813,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zremrangebylex("names", "[a", "(d") ==
         ["ZREMRANGEBYLEX", "names", "[a", "(d"]
   """
-  @spec zremrangebylex(String.t(), String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zremrangebylex(String.t() | map(), String.t(), String.t(), keyword()) :: list()
   def zremrangebylex(key, min, max, opts \\ []) do
     [
       "ZREMRANGEBYLEX",
@@ -1841,7 +1837,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zremrangebyrank("scores", 0, 4) ==
         ["ZREMRANGEBYRANK", "scores", 0, 4]
   """
-  @spec zremrangebyrank(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec zremrangebyrank(String.t() | map(), integer(), integer(), keyword()) :: list()
   def zremrangebyrank(key, min, max, opts \\ []) do
     [
       "ZREMRANGEBYRANK",
@@ -1865,7 +1861,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zremrangebyscore("scores", 5, 10) ==
         ["ZREMRANGEBYSCORE", "scores", 5, 10]
   """
-  @spec zremrangebyscore(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec zremrangebyscore(String.t() | map(), score(), score(), keyword()) :: list()
   def zremrangebyscore(key, min, max, opts \\ []) do
     [
       "ZREMRANGEBYSCORE",
@@ -1889,7 +1885,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrevrange("scores", 0, 4) ==
         ["ZREVRANGE", "scores", 0, 4]
   """
-  @spec zrevrange(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec zrevrange(String.t() | map(), integer(), integer(), keyword()) :: list()
   def zrevrange(key, min, max, opts \\ []) do
     [
       "ZREVRANGE",
@@ -1913,7 +1909,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrevrangebylex("names", "(d", "[a") ==
         ["ZREVRANGEBYLEX", "names", "(d", "[a"]
   """
-  @spec zrevrangebylex(String.t(), String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zrevrangebylex(String.t() | map(), String.t(), String.t(), keyword()) :: list()
   def zrevrangebylex(key, max, min, opts \\ []) do
     [
       "ZREVRANGEBYLEX",
@@ -1937,7 +1933,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrevrangebyscore("scores", 10, 5) ==
         ["ZREVRANGEBYSCORE", "scores", 10, 5]
   """
-  @spec zrevrangebyscore(String.t(), Integer.t(), Integer.t(), Keyword.t()) :: List.t()
+  @spec zrevrangebyscore(String.t() | map(), score(), score(), keyword()) :: list()
   def zrevrangebyscore(key, max, min, opts \\ []) do
     [
       "ZREVRANGEBYSCORE",
@@ -1961,7 +1957,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zrevrank("scores", "amy") ==
         ["ZREVRANK", "scores", "amy"]
   """
-  @spec zrevrank(String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zrevrank(String.t() | map(), String.t() | integer() | map(), keyword()) :: list()
   def zrevrank(key, value, opts \\ []) do
     [
       "ZREVRANK",
@@ -1988,7 +1984,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zscore("scores", "amy") ==
         ["ZSCORE", "scores", "amy"]
   """
-  @spec zscore(String.t(), String.t(), Keyword.t()) :: List.t()
+  @spec zscore(String.t() | map(), String.t() | integer() | map(), keyword()) :: list()
   def zscore(key, value, opts \\ []) do
     [
       "ZSCORE",
@@ -2016,7 +2012,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zunion(["a", "b"]) ==
         ["ZUNION", 2, "a", "b"]
   """
-  @spec zunion(List.t(), Keyword.t()) :: List.t()
+  @spec zunion(list(), keyword()) :: list()
   def zunion(keys, opts \\ []) do
     [
       "ZUNION",
@@ -2039,7 +2035,7 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zunionstore("out", ["a", "b"]) ==
         ["ZUNIONSTORE", "out", 2, "a", "b"]
   """
-  @spec zunionstore(String.t() | List.t() | Map.t(), List.t(), Keyword.t()) :: List.t()
+  @spec zunionstore(String.t() | list() | map(), list(), keyword()) :: list()
   def zunionstore(key, keys, opts \\ []) do
     [
       "ZUNIONSTORE",
@@ -2068,8 +2064,8 @@ defmodule Rediscl.Query.Api do
       Rediscl.Query.Api.zscan("tags", [0, "COUNT", 5]) ==
         ["ZSCAN", "tags", 0, "COUNT", 5]
   """
-  @spec zscan(String.t() | Integer.t() | List.t() | Map.t(), List.t(), Keyword.t()) ::
-          List.t()
+  @spec zscan(String.t() | integer() | list() | map(), list(), keyword()) ::
+          list()
   def zscan(key, values, opts \\ []) do
     [
       "ZSCAN",

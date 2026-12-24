@@ -504,8 +504,10 @@ defmodule Rediscl.Query.ApiTest do
   end
 
   test "rejects empty field lists for HMGET and HDEL" do
-    assert_raise FunctionClauseError, fn -> Api.hmget("hash", []) end
-    assert_raise FunctionClauseError, fn -> Api.hdel("hash", []) end
+    # A dynamic call keeps the compiler from checking the invalid argument.
+    for command <- [:hmget, :hdel] do
+      assert_raise FunctionClauseError, fn -> apply(Api, command, ["hash", []]) end
+    end
   end
 
   test "sadd/2" do

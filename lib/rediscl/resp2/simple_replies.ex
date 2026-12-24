@@ -38,17 +38,15 @@ defmodule Rediscl.RESP2.SimpleReplies do
   defp line(_, _, _, _, _), do: :fallback
 
   # Reuse only the previous value of this buffer, after matching a whole frame.
-  defp repeated(chunk, count, {:simple, value} = reply, values) when count > 0 do
-    size = byte_size(value)
-
-    case chunk do
-      <<?+, ^value::binary-size(size), "\r\n", rest::binary>> ->
-        repeated(rest, count - 1, reply, [reply | values])
-
-      _ ->
-        take(chunk, count, values)
-    end
+  # A chunk shorter than the frame fails the guard and takes the next clause.
+  defp repeated(<<?+, data::binary>>, count, {:simple, value} = reply, values)
+       when count > 0 and binary_part(data, 0, byte_size(value)) == value and
+              binary_part(data, byte_size(value), 2) == "\r\n" do
+    {_, rest} = :erlang.split_binary(data, byte_size(value) + 2)
+    repeated(rest, count - 1, reply, [reply | values])
   end
+
+  defp repeated(chunk, count, _, values) when count > 0, do: take(chunk, count, values)
 
   defp repeated(chunk, 0, _, values), do: take(chunk, 0, values)
 end

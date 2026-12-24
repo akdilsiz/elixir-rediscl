@@ -1,6 +1,7 @@
 # Rediscl — Elixir Client for Valkey and Redis
 
-Rediscl provides connection pooling and pipelining for standalone Valkey and Redis servers.
+A client for one standalone Valkey or Redis server, with a connection pool and
+pipelines.
 
 [![Codacy Badge](https://app.codacy.com/project/badge/Grade/e9745bb88358444c9ffc1d11d0340edf)](https://app.codacy.com/gh/akdilsiz/elixir-rediscl/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 [![CircleCI](https://circleci.com/gh/akdilsiz/elixir-rediscl/tree/master.svg?style=svg)](https://circleci.com/gh/akdilsiz/elixir-rediscl/tree/master)
@@ -9,9 +10,13 @@ Rediscl provides connection pooling and pipelining for standalone Valkey and Red
 [![Hex.pm](https://img.shields.io/hexpm/dt/rediscl.svg)](https://hex.pm/packages/rediscl)
 
 ## Features
-- Connection pooling
-- Pipe query builder (basic commands)
-- Basic Query commands
+- Connection pool with fixed and overflow workers
+- Functions for strings, lists, hashes, sets, sorted sets and expiration, and
+  `command/2` for other commands
+- Ordered pipelines with a result for each command
+- JSON encoding and decoding
+- Deadlines for single calls, and calls that do not wait for a busy pool
+- Built-in RESP2 driver without a client dependency
 
 ## Direction: Valkey
 
@@ -69,13 +74,14 @@ latest Hex release.
 - [ ] **Evaluate Sentinel failover** separately from Cluster support.
 
 ## Installation
-[available in Hex](https://hex.pm/packages/rediscl), the package can be installed
-by adding `rediscl` to your list of dependencies in `mix.exs`:
+
+Rediscl is [available in Hex](https://hex.pm/packages/rediscl). Add it to your
+dependencies in `mix.exs`:
 
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 1.4.1"}
+    {:rediscl, "~> 1.4.2"}
   ]
 end
 ```
@@ -109,7 +115,10 @@ Without pool settings, Rediscl starts 17 fixed workers and no overflow workers.
 [Method and results](docs/benchmarks.md) · [Benchmark scripts](docs/benchmarks/)
 
 ## Documentation
-[available HexDocs](https://hexdocs.pm/rediscl).
+
+The full documentation is on [HexDocs](https://hexdocs.pm/rediscl). The
+[overview](docs/overview.md) covers settings, errors, timeouts, pipelines and
+troubleshooting.
 
 ## Optional pool startup pacing
 
@@ -128,25 +137,18 @@ to start without pauses. See [startup behavior and limits](docs/benchmarks.md#op
 ## Configuration
 
 ```elixir
-# Without password
 config :rediscl,
-    host: {127, 0, 0, 1},
-    port: 6379,
-    database: 0,
-    pool: 17,
-    pool_max_overflow: 0,
-    timeout: 15_000
-
-# With password
-config :rediscl,
-    host: {127, 0, 0, 1},
-    port: 6379,
-    password: "<password>",
-    database: 0,
-    pool: 17,
-    pool_max_overflow: 0,
-    timeout: 15_000
+  host: "127.0.0.1",
+  port: 6379,
+  password: "<password>",
+  database: 0,
+  pool: 17,
+  pool_max_overflow: 0
 ```
+
+Omit `:password` if the server does not require one. The
+[overview](docs/overview.md#configuration) lists all settings, including
+timeouts and UNIX sockets.
 
 These pool values are the defaults when both are omitted. If only one is set,
 the other uses its earlier default: `pool: 15` or `pool_max_overflow: 2`.
@@ -155,10 +157,11 @@ closed while overflow is in use and no caller waits. Prefer a larger `pool`
 for steady load. Pool settings are read at compile time, so recompile Rediscl
 after changing them.
 
-If do you are using json library?
+JSON options use `Jason` by default. To use another library with the same
+functions, set `:json_library`:
+
 ```elixir
-config :rediscl,
-  json_library: Jason
+config :rediscl, json_library: MyApp.JSON
 ```
 
 ### Choosing a pool size
@@ -273,24 +276,26 @@ commands = [
 {:ok, ["OK", "draft", "11", "draft-ready"]} = Query.pipe(commands)
 ```
 
-## Use rediscl for Mix.Task
+## Use Rediscl in a Mix task
+
+Start the application first. This also starts the pool:
+
 ```elixir
-import Mix.Rediscl
-alias Rediscl
+defmodule Mix.Tasks.MyApp.Seed do
+  use Mix.Task
 
-def run(_) do
-    Mix.Task.run "app.start"
-    
-    ### Your codes
-    Rediscl.Query.set("key:1", "value1")
-    ### Your codes
+  @impl true
+  def run(_args) do
+    Mix.Task.run("app.start")
+    {:ok, "OK"} = Rediscl.Query.set("key:1", "value1")
+  end
 end
-
 ```
 
 ## Contribution
 
-All contributions are welcomed as long as you follow the conventions of *Elixir* language.
+Contributions are welcome. Please follow the usual Elixir conventions and add tests
+for changed behavior.
 
 ## License
 

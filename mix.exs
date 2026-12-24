@@ -1,15 +1,18 @@
 defmodule Rediscl.MixProject do
   use Mix.Project
 
+  @version "1.4.2"
+
   def project do
     [
       app: :rediscl,
-      version: "1.4.1",
+      version: @version,
       elixir: "~> 1.13",
       build_embedded: Mix.env() == :prod,
       start_permanent: Mix.env() == :prod,
       test_coverage: [tool: ExCoveralls],
       package: package(),
+      docs: docs(),
       deps: deps(),
       aliases: disposable_test_aliases(),
       source_url: "https://github.com/akdilsiz/elixir-rediscl"
@@ -51,6 +54,14 @@ defmodule Rediscl.MixProject do
     [
       mod: {Rediscl, []},
       extra_applications: [:logger]
+    ]
+  end
+
+  defp docs do
+    [
+      main: "overview",
+      extras: ["docs/overview.md", "docs/benchmarks.md"],
+      source_ref: "v#{@version}"
     ]
   end
 
