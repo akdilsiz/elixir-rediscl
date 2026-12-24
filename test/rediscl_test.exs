@@ -7,6 +7,7 @@ defmodule RedisclTest do
   end
 
   alias Rediscl.Connection
+  alias Rediscl.Driver
   alias Rediscl.Query
   alias Rediscl.Superv
   alias Rediscl.Work
@@ -350,7 +351,6 @@ defmodule RedisclTest do
     alias Rediscl.{Query, Superv, Work}
 
     {:ok, _} = Application.ensure_all_started(:poolboy)
-    {:ok, _} = Application.ensure_all_started(:eredis)
     Code.ensure_loaded!(Work)
     Code.ensure_loaded!(Process)
 
@@ -442,12 +442,12 @@ defmodule RedisclTest do
     end
     """
 
-    run_pool_probe!(child, [Rediscl, :poolboy, :eredis])
+    run_pool_probe!(child)
   end
 
-  defp run_pool_probe!(child, modules \\ [Rediscl, :poolboy]) do
+  defp run_pool_probe!(child) do
     ebin_args =
-      Enum.flat_map(modules, fn module ->
+      Enum.flat_map([Rediscl, :poolboy], fn module ->
         path = :code.where_is_file(String.to_charlist("#{module}.beam"))
         ["-pa", path |> List.to_string() |> Path.dirname()]
       end)
@@ -489,7 +489,6 @@ defmodule RedisclTest do
     alias Rediscl.Work
 
     [single, piped] = System.argv()
-    {:ok, _} = Application.ensure_all_started(:eredis)
     {:ok, _} = Application.ensure_all_started(:poolboy)
 
     {:ok, _pool} =
@@ -525,7 +524,7 @@ defmodule RedisclTest do
     """
 
     ebin_args =
-      Enum.flat_map([Rediscl, :poolboy, :eredis], fn module ->
+      Enum.flat_map([Rediscl, :poolboy], fn module ->
         path = :code.where_is_file(String.to_charlist("#{module}.beam"))
         ["-pa", path |> List.to_string() |> Path.dirname()]
       end)
@@ -1189,7 +1188,7 @@ defmodule RedisclTest do
     work_source = Work.module_info(:compile)[:source] |> List.to_string()
 
     ebin_args =
-      Enum.flat_map([Rediscl, :poolboy, :eredis], fn module ->
+      Enum.flat_map([Rediscl, :poolboy], fn module ->
         path = :code.where_is_file(String.to_charlist("#{module}.beam"))
         ["-pa", path |> List.to_string() |> Path.dirname()]
       end)
@@ -1241,14 +1240,12 @@ defmodule RedisclTest do
     Application.put_all_env(rediscl: [host: address, port: 0] ++ settings)
 
     assert :code.is_loaded(Work) == false
-    Code.compile_file(work_source)
+    compile_worker!(work_source)
 
     for {module, fun, arity} <- [
           {:poolboy, :transaction, 3},
           {GenServer, :call, 3},
-          {:eredis, :start_link, 1},
-          {:eredis, :q, 3},
-          {:eredis, :qp, 3},
+          {Driver, :start_link, 3},
           {:gen_tcp, :connect, 4}
         ] do
       Code.ensure_loaded!(module)
@@ -1273,11 +1270,15 @@ defmodule RedisclTest do
     assert_receive {:trace, _, :call, {:poolboy, :transaction, [Rediscl, _, ^checkout]}}
     assert_receive {:trace, _, :call, {GenServer, :call, [_, %{command: :query}, ^command]}}
     assert_receive {:trace, _, :call, {GenServer, :call, [_, %{command: :query_pipe}, ^command]}}
-    assert_receive {:trace, _, :call, {:eredis, :start_link, [options]}}
-    assert Keyword.fetch(options, :connect_timeout) == {:ok, connect}
-    assert_receive {:trace, _, :call, {:gen_tcp, :connect, [^address, 0, _, ^connect]}}
-    assert_receive {:trace, _, :call, {:eredis, :q, [_, ^vector, ^command]}}
-    assert_receive {:trace, _, :call, {:eredis, :qp, [_, ^vectors, ^command]}}
+    endpoint = {:local, socket}
+
+    # The first attempt and both calls dial again. None of them queues a command.
+    for _ <- 1..3 do
+      assert_receive {:trace, _, :call, {Driver, :start_link, [^endpoint, _, :owner_connect]}}
+      assert_receive {:trace, _, :call, {:gen_tcp, :connect, [^endpoint, 0, _, budget]}}
+      # The clock may advance between setting the deadline and dialing.
+      assert budget in (connect - 1_000)..connect
+    end
   end
 
   defp run_worker_timeout_probe!(vector, vectors) do
@@ -1294,7 +1295,8 @@ defmodule RedisclTest do
     :ok
   end
 
-  for scenario <- ~w(init_failure normal_exit restart_failure linked_shutdown normal_shutdown) do
+  for scenario <- ~w(invalid_database unreachable setup setup_failure reconnect connection_lost
+                     command_timeout linked_shutdown normal_shutdown) do
     @tag timeout: 20_000
     test "worker lifecycle: #{scenario}" do
       run_worker_case_in_fresh_vm!("lifecycle", unquote(scenario))
@@ -1337,150 +1339,195 @@ defmodule RedisclTest do
   def assert_worker_lifecycle!(work_source, scenario) do
     # Keep the disposable test caller alive when its linked Worker exits.
     Process.flag(:trap_exit, true)
-    suffix = Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
-    socket = Path.join(System.tmp_dir!(), "rediscl-#{suffix}.sock")
-    refute File.exists?(socket)
-    Application.put_all_env(rediscl: [host: {:local, String.to_charlist(socket)}, port: 0])
     Code.compiler_options(ignore_module_conflict: true)
-
-    case scenario do
-      "init_failure" ->
-        load_lifecycle_work(work_source, :invalid_database)
-        assert {:stop, {:function_clause, _} = reason} = Work.init([])
-        assert Work.start_link([]) == {:error, reason}
-
-      "normal_exit" ->
-        load_lifecycle_work(work_source, 0)
-
-        with_lifecycle_worker(fn worker, client ->
-          assert Work.ensure(client) == client
-          assert lifecycle_call(worker, :query) == {:error, :no_connection}
-          assert :sys.get_state(worker).conn == client
-
-          stop_lifecycle_client(client)
-          assert lifecycle_call(worker, :query_pipe) == {:error, :no_connection}
-          assert %{conn: replacement} = :sys.get_state(worker)
-          assert replacement != client and Process.alive?(replacement)
-          assert lifecycle_call(worker, :query) == {:error, :no_connection}
-          assert :sys.get_state(worker).conn == replacement
-        end)
-
-      "restart_failure" ->
-        load_lifecycle_work(work_source, 0)
-
-        with_lifecycle_worker(fn worker, client ->
-          stop_lifecycle_client(client)
-          load_lifecycle_work(work_source, :invalid_database)
-          trace_lifecycle_worker(worker)
-          assert :erlang.trace(worker, true, [:receive]) == 1
-
-          failed_exits =
-            for command <- [:query, :query_pipe] do
-              assert lifecycle_call(worker, command) == {:error, :no_connection}
-              assert :sys.get_state(worker).conn == client
-              delivered = :erlang.trace_delivered(worker)
-              assert_receive {:trace_delivered, ^worker, ^delivered}, 2_000
-              assert_received {:trace, ^worker, :call, {:eredis, :start_link, [_options]}}
-              refute_received {:trace, ^worker, :call, {:eredis, :start_link, _}}
-              refute_received {:trace, ^worker, :call, {:eredis, :q, _}}
-              refute_received {:trace, ^worker, :call, {:eredis, :qp, _}}
-
-              assert_receive {:trace, ^worker, :receive,
-                              {:EXIT, failed, {:function_clause, _}} = exit},
-                             2_000
-
-              refute failed == client
-              exit
-            end
-
-          load_lifecycle_work(work_source, 0)
-          assert lifecycle_call(worker, :query) == {:error, :no_connection}
-          assert %{conn: replacement} = state = :sys.get_state(worker)
-          assert replacement != client and Process.alive?(replacement)
-
-          for exit <- [{:EXIT, client, :normal} | failed_exits] do
-            assert Work.handle_info(exit, state) == {:noreply, state}
-          end
-        end)
-
-      "linked_shutdown" ->
-        load_lifecycle_work(work_source, 0)
-
-        with_lifecycle_worker(fn worker, client ->
-          monitor = Process.monitor(worker)
-          Process.exit(client, :kill)
-          assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 2_000
-        end)
-
-        {:ok, supervisor} = Supervisor.start_link([Work], strategy: :one_for_one)
-
-        try do
-          [{_, worker, :worker, _}] = Supervisor.which_children(supervisor)
-          %{conn: client} = :sys.get_state(worker)
-          worker_monitor = Process.monitor(worker)
-          client_monitor = Process.monitor(client)
-          :ok = Supervisor.stop(supervisor, :shutdown)
-          assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :shutdown}, 2_000
-          assert_receive {:DOWN, ^client_monitor, :process, ^client, _reason}, 2_000
-        after
-          if Process.alive?(supervisor), do: Supervisor.stop(supervisor, :shutdown)
-        end
-
-      "normal_shutdown" ->
-        load_lifecycle_work(work_source, 0)
-
-        with_lifecycle_worker(fn worker, client ->
-          monitor = Process.monitor(client)
-
-          try do
-            assert :ok = GenServer.stop(worker, :normal)
-            assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
-          after
-            if Process.alive?(client), do: :eredis.stop(client)
-          end
-        end)
-    end
-  end
-
-  defp load_lifecycle_work(source, database) do
-    Application.put_env(:rediscl, :database, database)
-    Code.compile_file(source)
-  end
-
-  defp with_lifecycle_worker(check) do
-    assert {:ok, worker} = Work.start_link([])
-    assert %{conn: client} = :sys.get_state(worker)
-    assert Process.alive?(client)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false])
+    {:ok, port} = :inet.port(listener)
+    Application.put_all_env(rediscl: [host: String.to_charlist("127.0.0.1"), port: port])
 
     try do
-      check.(worker, client)
+      check_worker_lifecycle!(scenario, work_source, listener)
     after
-      if Process.alive?(worker) do
-        %{conn: current} = :sys.get_state(worker)
-        if Process.alive?(current), do: :eredis.stop(current)
-        GenServer.stop(worker)
-      end
+      :gen_tcp.close(listener)
     end
   end
 
-  defp stop_lifecycle_client(client) do
-    monitor = Process.monitor(client)
-    assert :ok = :eredis.stop(client)
-    assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
+  defp check_worker_lifecycle!("invalid_database", source, _listener) do
+    Application.put_env(:rediscl, :database, :invalid_database)
+    assert_raise ArgumentError, ~r/:database/, fn -> compile_worker!(source) end
   end
+
+  defp check_worker_lifecycle!("unreachable", source, listener) do
+    :ok = :gen_tcp.close(listener)
+    compile_worker!(source)
+    assert {:ok, worker} = Work.start_link([])
+
+    for command <- [:query, :query_pipe] do
+      assert lifecycle_call(worker, command) == {:error, :no_connection}
+      assert %{conn: nil} = :sys.get_state(worker)
+    end
+
+    assert :ok = GenServer.stop(worker, :normal)
+  end
+
+  defp check_worker_lifecycle!("setup", source, listener) do
+    Application.put_all_env(rediscl: [password: "synthetic", database: 3])
+    compile_worker!(source)
+    assert {:ok, worker} = Work.start_link([])
+    peer = lifecycle_accept(listener)
+    serve(peer, "*2\r\n$4\r\nAUTH\r\n$9\r\nsynthetic\r\n", "+OK\r\n")
+    serve(peer, "*2\r\n$6\r\nSELECT\r\n$1\r\n3\r\n", "+OK\r\n")
+    call = Task.async(fn -> lifecycle_call(worker, :query) end)
+    serve(peer, lifecycle_wire(), "$3\r\nraw\r\n")
+    assert Task.await(call) == {:ok, "raw"}
+    assert :ok = GenServer.stop(worker, :normal)
+  end
+
+  # A rejected setup never lets a command through on that connection.
+  defp check_worker_lifecycle!("setup_failure", source, listener) do
+    Application.put_env(:rediscl, :database, 3)
+    compile_worker!(source)
+    assert {:ok, worker} = Work.start_link([])
+    select = "*2\r\n$6\r\nSELECT\r\n$1\r\n3\r\n"
+    first = lifecycle_accept(listener)
+    serve(first, select, "-ERR synthetic\r\n")
+    assert {:error, :closed} = :gen_tcp.recv(first, 0, 2_000)
+
+    call = Task.async(fn -> lifecycle_call(worker, :query) end)
+    second = lifecycle_accept(listener)
+    serve(second, select, "-ERR synthetic\r\n")
+    assert Task.await(call) == {:error, :no_connection}
+    assert {:error, :closed} = :gen_tcp.recv(second, 0, 2_000)
+    assert :ok = GenServer.stop(worker, :normal)
+  end
+
+  defp check_worker_lifecycle!("reconnect", source, listener) do
+    compile_worker!(source)
+
+    with_lifecycle_worker(listener, fn worker, client, peer ->
+      monitor = Process.monitor(client)
+      assert :ok = Driver.close(client)
+      assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
+      assert {:error, :closed} = :gen_tcp.recv(peer, 0, 2_000)
+
+      call = Task.async(fn -> lifecycle_call(worker, :query_pipe) end)
+      next = lifecycle_accept(listener)
+      serve(next, lifecycle_wire(), "$-1\r\n")
+      assert Task.await(call) == [{:ok, :undefined}]
+      assert %{conn: replacement} = :sys.get_state(worker)
+      assert replacement != client and Process.alive?(replacement)
+    end)
+  end
+
+  # The lost command is reported once and never sent on the next connection.
+  defp check_worker_lifecycle!("connection_lost", source, listener) do
+    compile_worker!(source)
+
+    with_lifecycle_worker(listener, fn worker, _client, peer ->
+      call = Task.async(fn -> lifecycle_call(worker, :query) end)
+      serve(peer, lifecycle_wire(), "")
+      :ok = :gen_tcp.close(peer)
+      assert Task.await(call) == {:error, :tcp_closed}
+      assert Process.alive?(worker)
+
+      ping = %{command: :query, params: ["PING"]}
+      call = Task.async(fn -> GenServer.call(worker, ping) end)
+      next = lifecycle_accept(listener)
+      serve(next, "*1\r\n$4\r\nPING\r\n", "+PONG\r\n")
+      assert Task.await(call) == {:ok, "PONG"}
+      assert {:error, :timeout} = :gen_tcp.recv(next, 0, 50)
+    end)
+  end
+
+  defp check_worker_lifecycle!("command_timeout", source, listener) do
+    Application.put_env(:rediscl, :command_timeout, 300)
+    compile_worker!(source)
+
+    with_lifecycle_worker(listener, fn worker, _client, peer ->
+      monitor = Process.monitor(worker)
+      call = Task.async(fn -> catch_exit(lifecycle_call(worker, :query)) end)
+      serve(peer, lifecycle_wire(), "")
+      assert {:timeout, {GenServer, :call, _}} = Task.await(call)
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :timeout}, 2_000
+      assert {:error, :closed} = :gen_tcp.recv(peer, 0, 2_000)
+    end)
+  end
+
+  defp check_worker_lifecycle!("linked_shutdown", source, listener) do
+    compile_worker!(source)
+
+    with_lifecycle_worker(listener, fn worker, client, _peer ->
+      monitor = Process.monitor(worker)
+      Process.exit(client, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}, 2_000
+    end)
+
+    {:ok, supervisor} = Supervisor.start_link([Work], strategy: :one_for_one)
+
+    try do
+      lifecycle_accept(listener)
+      [{_, worker, :worker, _}] = Supervisor.which_children(supervisor)
+      %{conn: client} = :sys.get_state(worker)
+      worker_monitor = Process.monitor(worker)
+      client_monitor = Process.monitor(client)
+      :ok = Supervisor.stop(supervisor, :shutdown)
+      assert_receive {:DOWN, ^worker_monitor, :process, ^worker, :shutdown}, 2_000
+      assert_receive {:DOWN, ^client_monitor, :process, ^client, _reason}, 2_000
+    after
+      if Process.alive?(supervisor), do: Supervisor.stop(supervisor, :shutdown)
+    end
+  end
+
+  defp check_worker_lifecycle!("normal_shutdown", source, listener) do
+    compile_worker!(source)
+
+    with_lifecycle_worker(listener, fn worker, client, peer ->
+      monitor = Process.monitor(client)
+      assert :ok = GenServer.stop(worker, :normal)
+      assert_receive {:DOWN, ^monitor, :process, ^client, :normal}, 2_000
+      assert {:error, :closed} = :gen_tcp.recv(peer, 0, 2_000)
+    end)
+  end
+
+  # Owner parses the endpoint and Work reads the other settings at compile time.
+  defp compile_worker!(work_source) do
+    work_source
+    |> Path.dirname()
+    |> Path.join("connection/owner.ex")
+    |> Code.compile_file()
+
+    Code.compile_file(work_source)
+  end
+
+  defp with_lifecycle_worker(listener, check) do
+    assert {:ok, worker} = Work.start_link([])
+    peer = lifecycle_accept(listener)
+    assert %{conn: client} = :sys.get_state(worker)
+    assert is_pid(client) and Process.alive?(client)
+
+    try do
+      check.(worker, client, peer)
+    after
+      if Process.alive?(worker), do: GenServer.stop(worker, :normal)
+      :gen_tcp.close(peer)
+    end
+  end
+
+  defp lifecycle_accept(listener) do
+    assert {:ok, peer} = :gen_tcp.accept(listener, 2_000)
+    peer
+  end
+
+  defp serve(peer, wire, reply) do
+    assert {:ok, ^wire} = :gen_tcp.recv(peer, byte_size(wire), 2_000)
+    if reply != "", do: assert(:ok = :gen_tcp.send(peer, reply))
+  end
+
+  defp lifecycle_wire, do: "*2\r\n$3\r\nGET\r\n$27\r\nrediscl:lifecycle:read-only\r\n"
 
   defp lifecycle_call(worker, command) do
     vector = ["GET", "rediscl:lifecycle:read-only"]
     params = if command == :query, do: vector, else: [vector]
     GenServer.call(worker, %{command: command, params: params})
-  end
-
-  defp trace_lifecycle_worker(worker) do
-    for {fun, arity} <- [start_link: 1, q: 3, qp: 3] do
-      assert :erlang.trace_pattern({:eredis, fun, arity}, true, []) == 1
-    end
-
-    assert :erlang.trace(worker, true, [:call]) == 1
   end
 
   if System.get_env("REDISCL_CI_DISPOSABLE") == "1" and
@@ -1576,8 +1623,7 @@ defmodule RedisclTest do
       require_loopback_test_target!()
       assert :code.is_loaded(Rediscl.Work) == false
       Code.compiler_options(ignore_module_conflict: true)
-      Code.compile_file("lib/rediscl/work.ex")
-      assert {:ok, _} = Application.ensure_all_started(:eredis)
+      compile_worker!("lib/rediscl/work.ex")
       assert {:ok, _} = Application.ensure_all_started(:poolboy)
       # Start the real application callback without loading the parent's .app
       # compile-env manifest, which describes the parent's unmodified build.
@@ -1599,35 +1645,40 @@ defmodule RedisclTest do
     end
 
     defp with_reader(host, database, check) do
-      assert {:ok, reader} = :eredis.start_link(host: host, port: 6379, database: database)
+      {:ok, ip} = :inet.parse_address(host)
+      assert {:ok, reader} = Driver.start_link({ip, 6379}, reader_deadline())
 
       try do
+        assert {:ok, "OK"} = read(reader, ["SELECT", database])
         check.(reader)
       after
-        :eredis.stop(reader)
+        Driver.close(reader)
       end
     end
+
+    defp read(reader, command), do: Driver.query(reader, command, reader_deadline())
+    defp reader_deadline, do: System.monotonic_time(:millisecond) + 5_000
 
     defp assert_database_isolation!(database_case, target, other) do
       suffix = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
       key = "rediscl:ci:database:#{database_case}:#{suffix}"
       value = "rediscl-database-contract:#{database_case}"
       ttl_seconds = 60
-      assert {:ok, :undefined} = :eredis.q(target, ["GET", key])
-      assert {:ok, :undefined} = :eredis.q(other, ["GET", key])
+      assert {:ok, :undefined} = read(target, ["GET", key])
+      assert {:ok, :undefined} = read(other, ["GET", key])
       assert {:ok, "OK"} = Query.set_ex(key, ttl_seconds, value)
 
       try do
-        assert {:ok, ^value} = :eredis.q(target, ["GET", key])
-        assert {:ok, ttl} = :eredis.q(target, ["TTL", key])
+        assert {:ok, ^value} = read(target, ["GET", key])
+        assert {:ok, ttl} = read(target, ["TTL", key])
         assert {remaining, ""} = Integer.parse(ttl)
         assert remaining in 1..ttl_seconds
-        assert {:ok, :undefined} = :eredis.q(other, ["GET", key])
+        assert {:ok, :undefined} = read(other, ["GET", key])
       after
         assert {:ok, "1"} = Query.command("DEL", key)
       end
 
-      assert {:ok, :undefined} = :eredis.q(target, ["GET", key])
+      assert {:ok, :undefined} = read(target, ["GET", key])
     end
 
     defp require_expected_backend! do

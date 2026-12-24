@@ -3,15 +3,25 @@ defmodule Rediscl.Work do
   @doc false
   use GenServer
 
-  @host Application.compile_env(:rediscl, :host, "127.0.0.1")
-  @port Application.compile_env(:rediscl, :port, 6379)
-  @database Application.compile_env(:rediscl, :database, 0)
-  @password Application.compile_env(:rediscl, :password, "")
+  alias Rediscl.Connection.Owner
+  alias Rediscl.Driver
+
   # The legacy :timeout setting only ever bounded the Poolboy checkout.
   @legacy_timeout Application.compile_env(:rediscl, :timeout, 15_000)
   @checkout_timeout Application.compile_env(:rediscl, :checkout_timeout, @legacy_timeout)
   @connect_timeout Application.compile_env(:rediscl, :connect_timeout, 5_000)
   @command_timeout Application.compile_env(:rediscl, :command_timeout, 5_000)
+
+  password = to_charlist(Application.compile_env(:rediscl, :password, ""))
+  database = Application.compile_env(:rediscl, :database, 0)
+
+  unless is_integer(database) or database == :undefined do
+    raise ArgumentError, ":rediscl :database must be an integer or :undefined"
+  end
+
+  # Commands that prepare every new connection before its first caller.
+  @setup if(password == [], do: [], else: [["AUTH", password]]) ++
+           if(database in [0, :undefined], do: [], else: [["SELECT", database]])
 
   # Poolboy serializes starts through its worker supervisor. Stop counting
   # after the initial fill so overflow and replacement workers never wait.
@@ -33,14 +43,24 @@ defmodule Rediscl.Work do
     GenServer.start_link(__MODULE__, [], [])
   end
 
+  # Connect after the start returns. An unreachable server then neither delays
+  # nor fails the pool, and the first call still waits for this attempt.
   @impl true
   def init(_) do
-    # A failed start_link can also signal an exit to the worker.
     Process.flag(:trap_exit, true)
+    {:ok, %{conn: nil}, {:continue, :connect}}
+  end
 
-    case build_conn() do
-      {:ok, conn} -> {:ok, %{conn: conn}}
-      {:error, reason} -> {:stop, reason}
+  @impl true
+  def handle_continue(:connect, state) do
+    case connect(now() + @connect_timeout) do
+      {:ok, conn} ->
+        {:noreply, %{state | conn: conn}}
+
+      {:error, reason} ->
+        # OTP 22 accepts only a charlist format here.
+        :logger.warning(~c"Rediscl could not connect: ~p", [reason])
+        {:noreply, state}
     end
   end
 
@@ -55,24 +75,60 @@ defmodule Rediscl.Work do
     end
   end
 
-  defp dispatch(command, params, %{conn: conn} = state, deadline) do
-    case ensure(conn) do
-      {:error, :no_connection} = error ->
-        {:reply, error, state}
+  defp dispatch(command, params, state, deadline) do
+    limit = now() + @command_timeout
+    until = if is_nil(deadline), do: limit, else: min(deadline, limit)
 
-      client when is_pid(client) ->
-        # Reconnecting may have consumed the remaining budget. Keep the new
-        # client even if this request expires. Never replay after handoff.
-        timeout = remaining(deadline, @command_timeout)
+    # Reconnecting may consume the remaining budget. Never replay after handoff.
+    case ensure(state.conn, until) do
+      {:ok, conn} ->
+        reply(request(command, conn, params, until), until, %{state | conn: conn})
 
-        reply =
-          case command do
-            _ when timeout == 0 and deadline != nil -> {:error, :deadline_exceeded}
-            :query -> :eredis.q(client, params, timeout)
-            :query_pipe -> :eredis.qp(client, params, timeout)
-          end
+      {:error, _} ->
+        expired? = is_integer(deadline) and now() >= deadline
+        reason = if expired?, do: :deadline_exceeded, else: :no_connection
+        {:reply, {:error, reason}, %{state | conn: nil}}
+    end
+  end
 
-        {:reply, reply, %{state | conn: client}}
+  defp request(:query, conn, params, until), do: Driver.query(conn, params, until)
+  defp request(:query_pipe, conn, params, until), do: Driver.query_pipe(conn, params, until)
+
+  # An expired command still exits its caller with :timeout and replaces this
+  # worker. A connection lost while waiting is still reported as :tcp_closed.
+  defp reply({:error, :outcome_unknown}, until, state) do
+    if now() >= until,
+      do: {:stop, :timeout, state},
+      else: {:reply, {:error, :tcp_closed}, %{state | conn: nil}}
+  end
+
+  # The driver stops after these errors. Drop it now, since it may still look
+  # alive to the next call for a moment.
+  defp reply({:error, reason} = result, _until, state)
+       when reason in [:closed, :protocol_error],
+       do: {:reply, result, %{state | conn: nil}}
+
+  defp reply(result, _until, state), do: {:reply, result, state}
+
+  # Only a new call replaces a lost connection.
+  defp ensure(conn, until) do
+    if is_pid(conn) and Process.alive?(conn),
+      do: {:ok, conn},
+      else: connect(min(until, now() + @connect_timeout))
+  end
+
+  defp connect(until) do
+    with {:ok, endpoint} <- Owner.configured_endpoint(),
+         {:ok, conn} <- Driver.start_link(endpoint, until, :owner_connect) do
+      if Enum.all?(@setup, &(Driver.query(conn, &1, until) == {:ok, "OK"})) do
+        {:ok, conn}
+      else
+        Driver.close(conn)
+        {:error, :setup_failed}
+      end
+    else
+      :error -> {:error, :invalid_endpoint}
+      {:error, _} = error -> error
     end
   end
 
@@ -89,7 +145,7 @@ defmodule Rediscl.Work do
   # A normal exit does not propagate over a link. Stop the owned client
   # explicitly, even when its socket is disconnected or reconnecting.
   @impl true
-  def terminate(:normal, %{conn: conn}) do
+  def terminate(:normal, %{conn: conn}) when is_pid(conn) do
     GenServer.stop(conn, :normal, 1_000)
   catch
     :exit, _reason ->
@@ -99,20 +155,6 @@ defmodule Rediscl.Work do
   end
 
   def terminate(_reason, _state), do: :ok
-
-  @doc false
-  @spec ensure(pid()) :: pid() | {:error, :no_connection}
-  def ensure(conn) when is_pid(conn) do
-    # A live eredis process manages its own socket reconnection.
-    if Process.alive?(conn) do
-      conn
-    else
-      case build_conn() do
-        {:ok, client} -> client
-        {:error, _reason} -> {:error, :no_connection}
-      end
-    end
-  end
 
   def perform(call) do
     :poolboy.transaction(
@@ -203,12 +245,5 @@ defmodule Rediscl.Work do
     perform(%{command: :query_pipe, params: args}, deadline)
   end
 
-  defp build_conn do
-    :eredis.start_link([host: @host,
-      port: @port,
-      database: @database,
-      password: to_charlist(@password),
-      connect_timeout: @connect_timeout,
-      socket_options: [{:keepalive, true}]])
-  end
+  defp now, do: System.monotonic_time(:millisecond)
 end

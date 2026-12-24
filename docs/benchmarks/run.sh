@@ -28,8 +28,8 @@ prepare_stage() {
 }
 cd /build
 mkdir deps
-for pkg in eredis-1.7.1 poolboy-1.5.2 jason-1.4.5; do
-  name=${pkg%-*}; version=${pkg##*-}; archive=/harness/$pkg.tar
+for pkg in poolboy_continued-1.6.1; do
+  name=${pkg%%_*}; version=${pkg##*-}; archive=/harness/$pkg.tar
   lock=$(grep "^  \"$name\":" /source/mix.lock)
   readarray -t checks < <(grep -oE '[a-f0-9]{64}' <<<"$lock")
   [[ $lock == *\""$version"\"* && ${#checks[@]} == 2 ]]
@@ -40,14 +40,10 @@ for pkg in eredis-1.7.1 poolboy-1.5.2 jason-1.4.5; do
   tar -xOf "$archive" contents.tar.gz | tar -xz -C "deps/$name"
 done
 [[ -z $(find deps ! -type d ! -type f -print -quit) && -z $(find deps -iname '*.beam' -print -quit) ]]
-mkdir -p deps/{eredis,poolboy,jason}/ebin
+mkdir deps/poolboy/ebin
 {
-  erlc -I deps/eredis/include -o deps/eredis/ebin deps/eredis/src/*.erl
   erlc -o deps/poolboy/ebin deps/poolboy/src/*.erl
-  cp deps/eredis/src/eredis.app.src deps/eredis/ebin/eredis.app
   cp deps/poolboy/src/poolboy.app.src deps/poolboy/ebin/poolboy.app
-  mapfile -t jason < <(find deps/jason/lib -name '*.ex' -type f | LC_ALL=C sort)
-  elixirc -o deps/jason/ebin "${jason[@]}"
 } > /out/deps-compile.log 2>&1
 check_capacity() {
   mawk -v n="$(nproc)" 'NR==1{exit !(n>=4 && $1<=n/2)}' /proc/loadavg
@@ -108,8 +104,8 @@ run_arm() (
   echo "ARM $id paced: Valkey 8.1.1 standalone, TCP off, private UNIX socket, $size workers"
   rc=0
   stage=worker_measurement
-  timeout "$((12 + size / 250))s" elixir -pa /build/deps/eredis/ebin -pa /build/deps/poolboy/ebin -pa /build/deps/jason/ebin -r /harness/startup.exs /harness/bench.exs paced "$id" "$socket" "$sentinel" "$size" >"/out/$id.log" 2>&1 || rc=$?
-  grep -E '^(READY |SOCKET TRACE:|EREDIS TRACE:)' "/out/$id.log" || true
+  timeout "$((12 + size / 250))s" elixir -pa /build/deps/poolboy/ebin -r /harness/startup.exs /harness/bench.exs paced "$id" "$socket" "$sentinel" "$size" >"/out/$id.log" 2>&1 || rc=$?
+  grep -E '^(READY |SOCKET TRACE:|DRIVER TRACE:)' "/out/$id.log" || true
   stage=post_vm_cleanup
   [[ $(cli INFO clients | tr -d '\r' | sed -n 's/^connected_clients://p') == 1 ]]
   [[ $(cli GET "$sentinel") == preserved && $(cli DBSIZE) == 1 ]]
@@ -127,8 +123,7 @@ run_arm() (
   stage=trace_check
   echo "CLEANUP $id: sentinel preserved, DB empty, server stopped"
   ((rc == 0)) || { echo "STOP $id: BEAM exit=$rc"; exit "$rc"; }
-  grep -qF 'socket_loss=%{}' "/out/$id.log"
-  grep -qF 'natural_reconnect=%{}' "/out/$id.log"
+  grep -qF ' reconnect=%{}' "/out/$id.log"
   for phase in connect driver; do
     expected=ok
     if [[ $phase == driver ]]; then expected=:ok; fi
