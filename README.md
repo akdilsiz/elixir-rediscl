@@ -81,7 +81,7 @@ dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:rediscl, "~> 1.4.1"}
+    {:rediscl, "~> 1.4.2"}
   ]
 end
 ```
