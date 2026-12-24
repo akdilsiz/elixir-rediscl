@@ -7,6 +7,7 @@ defmodule Mix.Tasks.Clearrediscldb do
 
   @shortdoc "Disabled to prevent bulk deletion. Tests must delete only keys they create."
 
+  @impl true
   def run(_args) do
     Mix.raise(
       "mix clearrediscldb is disabled to prevent bulk deletion. " <>

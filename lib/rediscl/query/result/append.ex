@@ -7,6 +7,6 @@ defmodule Rediscl.Query.Pipe.Result.Append do
   defstruct [:append]
 
   @type t :: %__MODULE__{
-          append: Integer.t()
+          append: integer()
         }
 end

@@ -26,11 +26,11 @@ defmodule Rediscl.Connection.Owner do
                  case :inet.parse_strict_address(name) do
                    {:ok, ip} -> {:ok, {ip, port}}
                    {:error, _} when name != [] -> {:ok, {name, port}}
-                   _ -> :error
+                   _ -> {:error, :invalid_endpoint}
                  end
 
                _ ->
-                 :error
+                 {:error, :invalid_endpoint}
              end)
 
   # The pool and isolated scopes must read host names, IPs and paths alike.

@@ -219,7 +219,7 @@ defmodule Rediscl.Connection.OwnerTest do
   end
 
   test "an invalid endpoint fails open without starting a Driver" do
-    {owner, token} = new_owner(%{endpoint: :error})
+    {owner, token} = new_owner(%{endpoint: {:error, :invalid_endpoint}})
     assert_open_failure(owner, token)
   end
 

@@ -290,7 +290,7 @@ defmodule Rediscl.RESP2 do
   # Batch small fragments to bound list overhead for byte-at-a-time delivery.
   # A fragment is copied into at most one block before final assembly.
   defp body(state, chunk, needed, blocks, parts, _) when byte_size(chunk) >= needed do
-    <<last::binary-size(needed), rest::binary>> = chunk
+    {last, rest} = :erlang.split_binary(chunk, needed)
 
     data =
       if blocks == [] and parts == [] do

@@ -18,6 +18,7 @@ defmodule Rediscl do
   @pool_size size
   @pool_max_overflow max_overflow
 
+  @impl true
   def start(_type, _args) do
     Superv.start_link(
       name: {:local, Rediscl},
